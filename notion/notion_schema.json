@@ -1,0 +1,361 @@
+{
+  "schema_version": 1,
+  "notion_version": "2022-06-28",
+  "description": "Broker CRM workspace: Clients, Policies, Commissions and Renewals, fed by Pipedrive through n8n.",
+  "databases": [
+    {
+      "key": "clients",
+      "title": "Clients",
+      "icon": "🏢",
+      "properties": {
+        "Name": {
+          "type": "title"
+        },
+        "Pipedrive Org ID": {
+          "type": "number"
+        },
+        "Pipedrive Person ID": {
+          "type": "number"
+        },
+        "Contact Name": {
+          "type": "rich_text"
+        },
+        "Contact Email": {
+          "type": "email"
+        },
+        "Contact Phone": {
+          "type": "phone_number"
+        },
+        "Industry": {
+          "type": "rich_text"
+        },
+        "Status": {
+          "type": "select",
+          "options": [
+            {
+              "name": "Active",
+              "color": "green"
+            },
+            {
+              "name": "Prospect",
+              "color": "blue"
+            },
+            {
+              "name": "Lapsed",
+              "color": "gray"
+            }
+          ]
+        },
+        "Source": {
+          "type": "select",
+          "options": [
+            {
+              "name": "Pipedrive",
+              "color": "purple"
+            },
+            {
+              "name": "Manual",
+              "color": "default"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "key": "policies",
+      "title": "Policies",
+      "icon": "📄",
+      "properties": {
+        "Policy Name": {
+          "type": "title"
+        },
+        "Policy Number": {
+          "type": "rich_text"
+        },
+        "Pipedrive Deal ID": {
+          "type": "number"
+        },
+        "Pipedrive Org ID": {
+          "type": "number"
+        },
+        "Client": {
+          "type": "relation",
+          "target": "clients"
+        },
+        "Line of Business": {
+          "type": "select",
+          "options": [
+            {
+              "name": "Property All Risks",
+              "color": "orange"
+            },
+            {
+              "name": "Business Interruption",
+              "color": "orange"
+            },
+            {
+              "name": "Engineering",
+              "color": "yellow"
+            },
+            {
+              "name": "Liability",
+              "color": "blue"
+            },
+            {
+              "name": "Product Liability",
+              "color": "blue"
+            },
+            {
+              "name": "Environmental Liability",
+              "color": "blue"
+            },
+            {
+              "name": "Cyber",
+              "color": "purple"
+            },
+            {
+              "name": "D&O",
+              "color": "pink"
+            },
+            {
+              "name": "Professional Indemnity",
+              "color": "pink"
+            },
+            {
+              "name": "Marine",
+              "color": "default"
+            },
+            {
+              "name": "Political Violence",
+              "color": "red"
+            },
+            {
+              "name": "Event Cancellation",
+              "color": "brown"
+            },
+            {
+              "name": "Trade Credit",
+              "color": "green"
+            },
+            {
+              "name": "Other",
+              "color": "gray"
+            }
+          ]
+        },
+        "Insurer": {
+          "type": "rich_text"
+        },
+        "Currency": {
+          "type": "select",
+          "options": [
+            {
+              "name": "EGP",
+              "color": "green"
+            },
+            {
+              "name": "USD",
+              "color": "blue"
+            },
+            {
+              "name": "EUR",
+              "color": "purple"
+            }
+          ]
+        },
+        "Gross Premium": {
+          "type": "number",
+          "format": "number_with_commas"
+        },
+        "Sum Insured": {
+          "type": "number",
+          "format": "number_with_commas"
+        },
+        "Commission Rate": {
+          "type": "number",
+          "format": "percent"
+        },
+        "Start Date": {
+          "type": "date"
+        },
+        "End Date": {
+          "type": "date"
+        },
+        "Status": {
+          "type": "select",
+          "options": [
+            {
+              "name": "Active",
+              "color": "green"
+            },
+            {
+              "name": "Expired",
+              "color": "gray"
+            },
+            {
+              "name": "Cancelled",
+              "color": "red"
+            },
+            {
+              "name": "Renewed",
+              "color": "blue"
+            }
+          ]
+        },
+        "Renewal Status": {
+          "type": "select",
+          "options": [
+            {
+              "name": "Not Started",
+              "color": "default"
+            },
+            {
+              "name": "In Progress",
+              "color": "yellow"
+            },
+            {
+              "name": "Renewed",
+              "color": "green"
+            },
+            {
+              "name": "Lost",
+              "color": "red"
+            }
+          ]
+        },
+        "Won Date": {
+          "type": "date"
+        }
+      }
+    },
+    {
+      "key": "commissions",
+      "title": "Commissions",
+      "icon": "💰",
+      "properties": {
+        "Name": {
+          "type": "title"
+        },
+        "Pipedrive Deal ID": {
+          "type": "number"
+        },
+        "Policy": {
+          "type": "relation",
+          "target": "policies"
+        },
+        "Client": {
+          "type": "relation",
+          "target": "clients"
+        },
+        "Currency": {
+          "type": "select",
+          "options": [
+            {
+              "name": "EGP",
+              "color": "green"
+            },
+            {
+              "name": "USD",
+              "color": "blue"
+            },
+            {
+              "name": "EUR",
+              "color": "purple"
+            }
+          ]
+        },
+        "Gross Premium": {
+          "type": "number",
+          "format": "number_with_commas"
+        },
+        "Commission Rate": {
+          "type": "number",
+          "format": "percent"
+        },
+        "Amount": {
+          "type": "number",
+          "format": "number_with_commas"
+        },
+        "Due Date": {
+          "type": "date"
+        },
+        "Status": {
+          "type": "select",
+          "options": [
+            {
+              "name": "Expected",
+              "color": "yellow"
+            },
+            {
+              "name": "Invoiced",
+              "color": "blue"
+            },
+            {
+              "name": "Received",
+              "color": "green"
+            },
+            {
+              "name": "Written Off",
+              "color": "red"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "key": "renewals",
+      "title": "Renewals",
+      "icon": "🔁",
+      "properties": {
+        "Name": {
+          "type": "title"
+        },
+        "Renewal Key": {
+          "type": "rich_text"
+        },
+        "Policy": {
+          "type": "relation",
+          "target": "policies"
+        },
+        "Client": {
+          "type": "relation",
+          "target": "clients"
+        },
+        "Expiry Date": {
+          "type": "date"
+        },
+        "Days To Expiry At Creation": {
+          "type": "number"
+        },
+        "Expiring Premium": {
+          "type": "number",
+          "format": "number_with_commas"
+        },
+        "Pipedrive Deal ID": {
+          "type": "number"
+        },
+        "Status": {
+          "type": "select",
+          "options": [
+            {
+              "name": "Open",
+              "color": "yellow"
+            },
+            {
+              "name": "Market Approach",
+              "color": "blue"
+            },
+            {
+              "name": "Bound",
+              "color": "green"
+            },
+            {
+              "name": "Lost",
+              "color": "red"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

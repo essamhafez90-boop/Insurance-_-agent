@@ -1,0 +1,13 @@
+{
+  "name": "notion-pipedrive-starter",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Broker CRM: Pipedrive won deals, renewals and EOS scorecard in Notion via n8n",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "python3 n8n/build_workflows.py",
+    "test": "python3 n8n/build_workflows.py --check && python3 -m unittest discover -s tests -p 'test_*.py' && node --test tests/test_workflows.mjs",
+    "test:n8n": "node tests/e2e_real_n8n.mjs"
+  }
+}

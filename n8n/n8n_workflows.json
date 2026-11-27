@@ -1,0 +1,1799 @@
+[
+  {
+    "id": "BrkWonDealNotion",
+    "name": "Broker CRM – Pipedrive Won Deal → Notion Client, Policy & Commission",
+    "active": false,
+    "nodes": [
+      {
+        "parameters": {
+          "httpMethod": "POST",
+          "path": "pipedrive/deal-won",
+          "authentication": "basicAuth",
+          "responseMode": "onReceived",
+          "options": {}
+        },
+        "id": "296690ea-e85d-5016-bdb5-bdfb8c9c5eb9",
+        "name": "Pipedrive Deal Webhook",
+        "type": "n8n-nodes-base.webhook",
+        "typeVersion": 2,
+        "position": [
+          0,
+          0
+        ],
+        "credentials": {
+          "httpBasicAuth": {
+            "id": "__N8N_CRED_WEBHOOK_BASIC_ID__",
+            "name": "Pipedrive Webhook Basic Auth"
+          }
+        },
+        "webhookId": "ebc94fa5-5dd6-5d0f-8039-7b6a29e11ca3"
+      },
+      {
+        "parameters": {
+          "jsCode": "// ---- shared helpers (prepended to every Code node by n8n/build_workflows.py) ----\nconst LINES_OF_BUSINESS = [\n  'Property All Risks', 'Business Interruption', 'Engineering', 'Liability',\n  'Product Liability', 'Environmental Liability', 'Cyber', 'D&O',\n  'Professional Indemnity', 'Marine', 'Political Violence', 'Event Cancellation',\n  'Trade Credit', 'Other',\n];\nconst LOB_ALIASES = {\n  'par': 'Property All Risks', 'property': 'Property All Risks', 'fire': 'Property All Risks',\n  'bi': 'Business Interruption', 'loss of profits': 'Business Interruption',\n  'car': 'Engineering', 'ear': 'Engineering', 'machinery breakdown': 'Engineering',\n  'contractors all risks': 'Engineering', 'erection all risks': 'Engineering',\n  'gl': 'Liability', 'public liability': 'Liability', 'third party liability': 'Liability',\n  'general liability': 'Liability', 'tpl': 'Liability',\n  'cyber & ransomware': 'Cyber', 'cyber and ransomware': 'Cyber', 'ransomware': 'Cyber',\n  'do': 'D&O', 'd and o': 'D&O', 'directors and officers': 'D&O', 'directors & officers': 'D&O',\n  'pi': 'Professional Indemnity', 'e&o': 'Professional Indemnity', 'errors and omissions': 'Professional Indemnity',\n  'cargo': 'Marine', 'marine cargo': 'Marine', 'marine hull': 'Marine',\n  'pv': 'Political Violence', 'terrorism': 'Political Violence', 'srcc': 'Political Violence',\n  'credit': 'Trade Credit', 'product': 'Product Liability', 'products liability': 'Product Liability',\n  'environmental': 'Environmental Liability', 'pollution': 'Environmental Liability',\n};\n\nfunction normalizeLob(value) {\n  if (value === null || value === undefined) return 'Other';\n  const raw = String(value).trim();\n  if (!raw) return 'Other';\n  const lower = raw.toLowerCase();\n  const exact = LINES_OF_BUSINESS.find((l) => l.toLowerCase() === lower);\n  if (exact) return exact;\n  if (LOB_ALIASES[lower]) return LOB_ALIASES[lower];\n  const partial = LINES_OF_BUSINESS.find((l) => l !== 'Other' && lower.includes(l.toLowerCase()));\n  return partial || 'Other';\n}\n\n// Dates are plain 'YYYY-MM-DD' strings handled in UTC to avoid DST drift.\nfunction todayIn(timeZone, override) {\n  if (override) return String(override).slice(0, 10);\n  const parts = new Intl.DateTimeFormat('en-CA', {\n    timeZone: timeZone || 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',\n  }).format(new Date());\n  return parts; // en-CA formats as YYYY-MM-DD\n}\nfunction isIsoDate(s) { return typeof s === 'string' && /^\\d{4}-\\d{2}-\\d{2}/.test(s) && !isNaN(Date.parse(s.slice(0, 10))); }\nfunction toIsoDate(value) {\n  if (value === null || value === undefined || value === '') return null;\n  const s = String(value).trim();\n  if (isIsoDate(s)) return s.slice(0, 10);\n  const m = s.match(/^(\\d{1,2})[\\/.-](\\d{1,2})[\\/.-](\\d{4})$/); // DD/MM/YYYY (Egyptian convention)\n  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;\n  return null;\n}\nfunction addDays(iso, n) {\n  const d = new Date(iso.slice(0, 10) + 'T00:00:00Z');\n  d.setUTCDate(d.getUTCDate() + n);\n  return d.toISOString().slice(0, 10);\n}\nfunction addYears(iso, n) {\n  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);\n  const out = new Date(Date.UTC(y + n, m - 1, d));\n  if (out.getUTCMonth() !== m - 1) out.setUTCDate(0); // 29 Feb -> 28 Feb\n  return out.toISOString().slice(0, 10);\n}\nfunction daysBetween(fromIso, toIso) {\n  return Math.round((Date.parse(toIso.slice(0, 10) + 'T00:00:00Z') - Date.parse(fromIso.slice(0, 10) + 'T00:00:00Z')) / 86400000);\n}\n\nfunction toNumber(value) {\n  if (value === null || value === undefined || value === '') return null;\n  if (typeof value === 'number') return Number.isFinite(value) ? value : null;\n  const n = Number(String(value).replace(/[,\\s%]/g, ''));\n  return Number.isFinite(n) ? n : null;\n}\nfunction round2(n) { return Math.round((n + Number.EPSILON) * 100) / 100; }\n// Accepts 12.5, \"12.5%\", 0.125 -> returns a fraction (0.125) as Notion \"percent\" expects.\n// Values >= 1 are read as percentages (a 100% brokerage rate is never realistic; \"1\" means 1%).\nfunction toRate(value) {\n  const n = toNumber(value);\n  if (n === null || n <= 0) return null;\n  return n >= 1 ? Math.round(n * 10000) / 1000000 : n;\n}\n\n// ---- Notion property builders ----\nconst N = {\n  title: (s) => ({ title: [{ type: 'text', text: { content: String(s ?? '').slice(0, 2000) } }] }),\n  text: (s) => ({ rich_text: s ? [{ type: 'text', text: { content: String(s).slice(0, 2000) } }] : [] }),\n  number: (n) => ({ number: n === null || n === undefined || Number.isNaN(n) ? null : n }),\n  date: (d) => ({ date: d ? { start: d } : null }),\n  select: (s) => ({ select: s ? { name: String(s).replace(/,/g, ' ').slice(0, 100) } : null }),\n  email: (s) => ({ email: s || null }),\n  phone: (s) => ({ phone_number: s || null }),\n  relation: (ids) => ({ relation: (ids || []).filter(Boolean).map((id) => ({ id })) }),\n};\n\n// ---- Notion property readers (for query results) ----\nfunction readProp(page, name) {\n  const p = page && page.properties && page.properties[name];\n  if (!p) return null;\n  switch (p.type) {\n    case 'title': case 'rich_text':\n      return (p[p.type] || []).map((t) => t.plain_text ?? (t.text && t.text.content) ?? '').join('') || null;\n    case 'number': return p.number;\n    case 'select': return p.select ? p.select.name : null;\n    case 'date': return p.date ? p.date.start : null;\n    case 'relation': return (p.relation || []).map((r) => r.id);\n    case 'email': return p.email;\n    case 'phone_number': return p.phone_number;\n    case 'checkbox': return p.checkbox;\n    default: return null;\n  }\n}\n\n// Flatten one or many Notion query responses (HTTP node with pagination emits one item per page).\nfunction notionResults(items) {\n  const out = [];\n  for (const it of items || []) {\n    const j = it && it.json ? it.json : it;\n    if (j && Array.isArray(j.results)) out.push(...j.results);\n    else if (j && j.body && Array.isArray(j.body.results)) out.push(...j.body.results);\n  }\n  return out;\n}\n\nfunction getConfig() {\n  return $('Config').first().json.config;\n}\n// ---- end shared helpers ----\n\n// ---- node: config.js ----\n// Config: the only node holding environment-specific values.\n// The double-underscore placeholders are filled by scripts/render_workflows.py from notion/notion_ids.json and .env.\nconst CONFIG = {\n  notion: {\n    version: '2022-06-28',\n    clientsDb: '__NOTION_DB_CLIENTS__',\n    policiesDb: '__NOTION_DB_POLICIES__',\n    commissionsDb: '__NOTION_DB_COMMISSIONS__',\n    renewalsDb: '__NOTION_DB_RENEWALS__',\n    reportsParentPageId: '__NOTION_REPORTS_PAGE_ID__',\n  },\n  pipedrive: {\n    // Deal custom fields, by field NAME as shown in Pipedrive or by the 40-char field key.\n    fields: {\n      policyNumber: '__PD_FIELD_POLICY_NUMBER__',\n      lineOfBusiness: '__PD_FIELD_LINE_OF_BUSINESS__',\n      insurer: '__PD_FIELD_INSURER__',\n      startDate: '__PD_FIELD_START_DATE__',\n      endDate: '__PD_FIELD_END_DATE__',\n      sumInsured: '__PD_FIELD_SUM_INSURED__',\n      commissionRate: '__PD_FIELD_COMMISSION_RATE__',\n    },\n    renewalPipelineId: '__PIPEDRIVE_RENEWAL_PIPELINE_ID__',\n    renewalStageId: '__PIPEDRIVE_RENEWAL_STAGE_ID__',\n  },\n  business: {\n    timezone: 'Africa/Cairo',\n    defaultCurrency: 'EGP',\n    defaultCommissionRate: Number('__DEFAULT_COMMISSION_RATE__'),\n    commissionDueDays: 45,\n    renewalWindowDays: 60,\n    renewalUrgentDays: 30,\n  },\n  eos: {\n    periodDays: 7,\n    goals: { newPolicies: 2, renewalsNotStartedUrgent: 0, overdueCommissions: 0, retentionRate: 0.85 },\n  },\n  // Leave null in production. Tests set a fixed date here.\n  today: null,\n};\n\n// Fail loudly if the workflow was imported without running render_workflows.py.\nconst unrendered = [\n  CONFIG.notion.clientsDb, CONFIG.notion.policiesDb, CONFIG.notion.commissionsDb, CONFIG.notion.renewalsDb,\n].filter((v) => !v || v.startsWith('__'));\nif (unrendered.length) {\n  throw new Error('Notion database IDs are not set. Run: python3 scripts/render_workflows.py and import n8n/dist/n8n_workflows.rendered.json');\n}\nconst DEFAULT_FIELD_NAMES = {\n  policyNumber: 'Policy Number', lineOfBusiness: 'Line of Business', insurer: 'Insurer',\n  startDate: 'Policy Start Date', endDate: 'Policy End Date', sumInsured: 'Sum Insured',\n  commissionRate: 'Commission Rate',\n};\nfor (const [k, v] of Object.entries(CONFIG.pipedrive.fields)) {\n  if (!v || v.startsWith('__')) CONFIG.pipedrive.fields[k] = DEFAULT_FIELD_NAMES[k];\n}\nfor (const k of ['renewalPipelineId', 'renewalStageId']) {\n  const v = CONFIG.pipedrive[k];\n  CONFIG.pipedrive[k] = v && !String(v).startsWith('__') && Number(v) ? Number(v) : null;\n}\nif (!CONFIG.notion.reportsParentPageId || CONFIG.notion.reportsParentPageId.startsWith('__')) {\n  CONFIG.notion.reportsParentPageId = null;\n}\nif (!Number.isFinite(CONFIG.business.defaultCommissionRate) || CONFIG.business.defaultCommissionRate <= 0) {\n  CONFIG.business.defaultCommissionRate = 0.1;\n}\nCONFIG.today = todayIn(CONFIG.business.timezone, CONFIG.today);\n\nreturn $input.all().map((item) => ({ json: { ...item.json, config: CONFIG } }));\n"
+        },
+        "id": "0f90c1b1-6a17-56a7-b75f-d89c29c02a36",
+        "name": "Config",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          220,
+          0
+        ]
+      },
+      {
+        "parameters": {
+          "jsCode": "// ---- shared helpers (prepended to every Code node by n8n/build_workflows.py) ----\nconst LINES_OF_BUSINESS = [\n  'Property All Risks', 'Business Interruption', 'Engineering', 'Liability',\n  'Product Liability', 'Environmental Liability', 'Cyber', 'D&O',\n  'Professional Indemnity', 'Marine', 'Political Violence', 'Event Cancellation',\n  'Trade Credit', 'Other',\n];\nconst LOB_ALIASES = {\n  'par': 'Property All Risks', 'property': 'Property All Risks', 'fire': 'Property All Risks',\n  'bi': 'Business Interruption', 'loss of profits': 'Business Interruption',\n  'car': 'Engineering', 'ear': 'Engineering', 'machinery breakdown': 'Engineering',\n  'contractors all risks': 'Engineering', 'erection all risks': 'Engineering',\n  'gl': 'Liability', 'public liability': 'Liability', 'third party liability': 'Liability',\n  'general liability': 'Liability', 'tpl': 'Liability',\n  'cyber & ransomware': 'Cyber', 'cyber and ransomware': 'Cyber', 'ransomware': 'Cyber',\n  'do': 'D&O', 'd and o': 'D&O', 'directors and officers': 'D&O', 'directors & officers': 'D&O',\n  'pi': 'Professional Indemnity', 'e&o': 'Professional Indemnity', 'errors and omissions': 'Professional Indemnity',\n  'cargo': 'Marine', 'marine cargo': 'Marine', 'marine hull': 'Marine',\n  'pv': 'Political Violence', 'terrorism': 'Political Violence', 'srcc': 'Political Violence',\n  'credit': 'Trade Credit', 'product': 'Product Liability', 'products liability': 'Product Liability',\n  'environmental': 'Environmental Liability', 'pollution': 'Environmental Liability',\n};\n\nfunction normalizeLob(value) {\n  if (value === null || value === undefined) return 'Other';\n  const raw = String(value).trim();\n  if (!raw) return 'Other';\n  const lower = raw.toLowerCase();\n  const exact = LINES_OF_BUSINESS.find((l) => l.toLowerCase() === lower);\n  if (exact) return exact;\n  if (LOB_ALIASES[lower]) return LOB_ALIASES[lower];\n  const partial = LINES_OF_BUSINESS.find((l) => l !== 'Other' && lower.includes(l.toLowerCase()));\n  return partial || 'Other';\n}\n\n// Dates are plain 'YYYY-MM-DD' strings handled in UTC to avoid DST drift.\nfunction todayIn(timeZone, override) {\n  if (override) return String(override).slice(0, 10);\n  const parts = new Intl.DateTimeFormat('en-CA', {\n    timeZone: timeZone || 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',\n  }).format(new Date());\n  return parts; // en-CA formats as YYYY-MM-DD\n}\nfunction isIsoDate(s) { return typeof s === 'string' && /^\\d{4}-\\d{2}-\\d{2}/.test(s) && !isNaN(Date.parse(s.slice(0, 10))); }\nfunction toIsoDate(value) {\n  if (value === null || value === undefined || value === '') return null;\n  const s = String(value).trim();\n  if (isIsoDate(s)) return s.slice(0, 10);\n  const m = s.match(/^(\\d{1,2})[\\/.-](\\d{1,2})[\\/.-](\\d{4})$/); // DD/MM/YYYY (Egyptian convention)\n  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;\n  return null;\n}\nfunction addDays(iso, n) {\n  const d = new Date(iso.slice(0, 10) + 'T00:00:00Z');\n  d.setUTCDate(d.getUTCDate() + n);\n  return d.toISOString().slice(0, 10);\n}\nfunction addYears(iso, n) {\n  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);\n  const out = new Date(Date.UTC(y + n, m - 1, d));\n  if (out.getUTCMonth() !== m - 1) out.setUTCDate(0); // 29 Feb -> 28 Feb\n  return out.toISOString().slice(0, 10);\n}\nfunction daysBetween(fromIso, toIso) {\n  return Math.round((Date.parse(toIso.slice(0, 10) + 'T00:00:00Z') - Date.parse(fromIso.slice(0, 10) + 'T00:00:00Z')) / 86400000);\n}\n\nfunction toNumber(value) {\n  if (value === null || value === undefined || value === '') return null;\n  if (typeof value === 'number') return Number.isFinite(value) ? value : null;\n  const n = Number(String(value).replace(/[,\\s%]/g, ''));\n  return Number.isFinite(n) ? n : null;\n}\nfunction round2(n) { return Math.round((n + Number.EPSILON) * 100) / 100; }\n// Accepts 12.5, \"12.5%\", 0.125 -> returns a fraction (0.125) as Notion \"percent\" expects.\n// Values >= 1 are read as percentages (a 100% brokerage rate is never realistic; \"1\" means 1%).\nfunction toRate(value) {\n  const n = toNumber(value);\n  if (n === null || n <= 0) return null;\n  return n >= 1 ? Math.round(n * 10000) / 1000000 : n;\n}\n\n// ---- Notion property builders ----\nconst N = {\n  title: (s) => ({ title: [{ type: 'text', text: { content: String(s ?? '').slice(0, 2000) } }] }),\n  text: (s) => ({ rich_text: s ? [{ type: 'text', text: { content: String(s).slice(0, 2000) } }] : [] }),\n  number: (n) => ({ number: n === null || n === undefined || Number.isNaN(n) ? null : n }),\n  date: (d) => ({ date: d ? { start: d } : null }),\n  select: (s) => ({ select: s ? { name: String(s).replace(/,/g, ' ').slice(0, 100) } : null }),\n  email: (s) => ({ email: s || null }),\n  phone: (s) => ({ phone_number: s || null }),\n  relation: (ids) => ({ relation: (ids || []).filter(Boolean).map((id) => ({ id })) }),\n};\n\n// ---- Notion property readers (for query results) ----\nfunction readProp(page, name) {\n  const p = page && page.properties && page.properties[name];\n  if (!p) return null;\n  switch (p.type) {\n    case 'title': case 'rich_text':\n      return (p[p.type] || []).map((t) => t.plain_text ?? (t.text && t.text.content) ?? '').join('') || null;\n    case 'number': return p.number;\n    case 'select': return p.select ? p.select.name : null;\n    case 'date': return p.date ? p.date.start : null;\n    case 'relation': return (p.relation || []).map((r) => r.id);\n    case 'email': return p.email;\n    case 'phone_number': return p.phone_number;\n    case 'checkbox': return p.checkbox;\n    default: return null;\n  }\n}\n\n// Flatten one or many Notion query responses (HTTP node with pagination emits one item per page).\nfunction notionResults(items) {\n  const out = [];\n  for (const it of items || []) {\n    const j = it && it.json ? it.json : it;\n    if (j && Array.isArray(j.results)) out.push(...j.results);\n    else if (j && j.body && Array.isArray(j.body.results)) out.push(...j.body.results);\n  }\n  return out;\n}\n\nfunction getConfig() {\n  return $('Config').first().json.config;\n}\n// ---- end shared helpers ----\n\n// ---- node: won_detect.js ----\n// Detect a genuine \"deal became Won\" event from a Pipedrive webhook (v1 or v2 payload).\n// Returns no items (workflow stops quietly) for anything else.\nconst input = $('Config').first().json;\nlet body = input.body !== undefined ? input.body : input;\nif (typeof body === 'string') {\n  try { body = JSON.parse(body); } catch (e) { return []; }\n}\nconst meta = body.meta || {};\nconst isV2 = String(meta.version || '').startsWith('2') || (body.data !== undefined && body.current === undefined);\nconst entity = meta.entity || meta.object || (String(body.event || '').split('.')[1]) || 'deal';\nconst action = meta.action || String(body.event || '').split('.')[0];\nif (entity !== 'deal' || ['delete', 'deleted'].includes(action)) return [];\n\nconst current = isV2 ? body.data : body.current;\nconst previous = body.previous || null;\nif (!current || current.status !== 'won') return [];\n\nlet alreadyWon;\nif (!previous) {\n  alreadyWon = false;                       // e.g. deal created directly as won\n} else if (Object.prototype.hasOwnProperty.call(previous, 'status')) {\n  alreadyWon = previous.status === 'won';\n} else {\n  alreadyWon = isV2;                        // v2 'previous' lists changed fields only -> status unchanged\n}\nif (alreadyWon) return [];\n\nconst dealId = Number(current.id || meta.entity_id || meta.id);\nif (!dealId) return [];\nreturn [{ json: { dealId, webhookVersion: isV2 ? 2 : 1, receivedAt: new Date().toISOString() } }];\n"
+        },
+        "id": "321ed11a-0a30-5a98-8f3b-2cd8d3c7e621",
+        "name": "Detect Won Deal",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          440,
+          0
+        ]
+      },
+      {
+        "parameters": {
+          "method": "GET",
+          "url": "=https://api.pipedrive.com/v1/deals/{{ $json.dealId }}",
+          "authentication": "predefinedCredentialType",
+          "nodeCredentialType": "pipedriveApi",
+          "options": {}
+        },
+        "id": "250d8b9f-f8e2-50ef-a223-fac5078a2c31",
+        "name": "Get Deal",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          660,
+          0
+        ],
+        "credentials": {
+          "pipedriveApi": {
+            "id": "__N8N_CRED_PIPEDRIVE_ID__",
+            "name": "Pipedrive – Broker CRM"
+          }
+        },
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 2000
+      },
+      {
+        "parameters": {
+          "method": "GET",
+          "url": "https://api.pipedrive.com/v1/dealFields?limit=500",
+          "authentication": "predefinedCredentialType",
+          "nodeCredentialType": "pipedriveApi",
+          "options": {}
+        },
+        "id": "1d29dcfb-bbea-5f2f-9070-f373eda7137d",
+        "name": "Get Deal Fields",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          880,
+          0
+        ],
+        "credentials": {
+          "pipedriveApi": {
+            "id": "__N8N_CRED_PIPEDRIVE_ID__",
+            "name": "Pipedrive – Broker CRM"
+          }
+        },
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 2000
+      },
+      {
+        "parameters": {
+          "jsCode": "// ---- shared helpers (prepended to every Code node by n8n/build_workflows.py) ----\nconst LINES_OF_BUSINESS = [\n  'Property All Risks', 'Business Interruption', 'Engineering', 'Liability',\n  'Product Liability', 'Environmental Liability', 'Cyber', 'D&O',\n  'Professional Indemnity', 'Marine', 'Political Violence', 'Event Cancellation',\n  'Trade Credit', 'Other',\n];\nconst LOB_ALIASES = {\n  'par': 'Property All Risks', 'property': 'Property All Risks', 'fire': 'Property All Risks',\n  'bi': 'Business Interruption', 'loss of profits': 'Business Interruption',\n  'car': 'Engineering', 'ear': 'Engineering', 'machinery breakdown': 'Engineering',\n  'contractors all risks': 'Engineering', 'erection all risks': 'Engineering',\n  'gl': 'Liability', 'public liability': 'Liability', 'third party liability': 'Liability',\n  'general liability': 'Liability', 'tpl': 'Liability',\n  'cyber & ransomware': 'Cyber', 'cyber and ransomware': 'Cyber', 'ransomware': 'Cyber',\n  'do': 'D&O', 'd and o': 'D&O', 'directors and officers': 'D&O', 'directors & officers': 'D&O',\n  'pi': 'Professional Indemnity', 'e&o': 'Professional Indemnity', 'errors and omissions': 'Professional Indemnity',\n  'cargo': 'Marine', 'marine cargo': 'Marine', 'marine hull': 'Marine',\n  'pv': 'Political Violence', 'terrorism': 'Political Violence', 'srcc': 'Political Violence',\n  'credit': 'Trade Credit', 'product': 'Product Liability', 'products liability': 'Product Liability',\n  'environmental': 'Environmental Liability', 'pollution': 'Environmental Liability',\n};\n\nfunction normalizeLob(value) {\n  if (value === null || value === undefined) return 'Other';\n  const raw = String(value).trim();\n  if (!raw) return 'Other';\n  const lower = raw.toLowerCase();\n  const exact = LINES_OF_BUSINESS.find((l) => l.toLowerCase() === lower);\n  if (exact) return exact;\n  if (LOB_ALIASES[lower]) return LOB_ALIASES[lower];\n  const partial = LINES_OF_BUSINESS.find((l) => l !== 'Other' && lower.includes(l.toLowerCase()));\n  return partial || 'Other';\n}\n\n// Dates are plain 'YYYY-MM-DD' strings handled in UTC to avoid DST drift.\nfunction todayIn(timeZone, override) {\n  if (override) return String(override).slice(0, 10);\n  const parts = new Intl.DateTimeFormat('en-CA', {\n    timeZone: timeZone || 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',\n  }).format(new Date());\n  return parts; // en-CA formats as YYYY-MM-DD\n}\nfunction isIsoDate(s) { return typeof s === 'string' && /^\\d{4}-\\d{2}-\\d{2}/.test(s) && !isNaN(Date.parse(s.slice(0, 10))); }\nfunction toIsoDate(value) {\n  if (value === null || value === undefined || value === '') return null;\n  const s = String(value).trim();\n  if (isIsoDate(s)) return s.slice(0, 10);\n  const m = s.match(/^(\\d{1,2})[\\/.-](\\d{1,2})[\\/.-](\\d{4})$/); // DD/MM/YYYY (Egyptian convention)\n  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;\n  return null;\n}\nfunction addDays(iso, n) {\n  const d = new Date(iso.slice(0, 10) + 'T00:00:00Z');\n  d.setUTCDate(d.getUTCDate() + n);\n  return d.toISOString().slice(0, 10);\n}\nfunction addYears(iso, n) {\n  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);\n  const out = new Date(Date.UTC(y + n, m - 1, d));\n  if (out.getUTCMonth() !== m - 1) out.setUTCDate(0); // 29 Feb -> 28 Feb\n  return out.toISOString().slice(0, 10);\n}\nfunction daysBetween(fromIso, toIso) {\n  return Math.round((Date.parse(toIso.slice(0, 10) + 'T00:00:00Z') - Date.parse(fromIso.slice(0, 10) + 'T00:00:00Z')) / 86400000);\n}\n\nfunction toNumber(value) {\n  if (value === null || value === undefined || value === '') return null;\n  if (typeof value === 'number') return Number.isFinite(value) ? value : null;\n  const n = Number(String(value).replace(/[,\\s%]/g, ''));\n  return Number.isFinite(n) ? n : null;\n}\nfunction round2(n) { return Math.round((n + Number.EPSILON) * 100) / 100; }\n// Accepts 12.5, \"12.5%\", 0.125 -> returns a fraction (0.125) as Notion \"percent\" expects.\n// Values >= 1 are read as percentages (a 100% brokerage rate is never realistic; \"1\" means 1%).\nfunction toRate(value) {\n  const n = toNumber(value);\n  if (n === null || n <= 0) return null;\n  return n >= 1 ? Math.round(n * 10000) / 1000000 : n;\n}\n\n// ---- Notion property builders ----\nconst N = {\n  title: (s) => ({ title: [{ type: 'text', text: { content: String(s ?? '').slice(0, 2000) } }] }),\n  text: (s) => ({ rich_text: s ? [{ type: 'text', text: { content: String(s).slice(0, 2000) } }] : [] }),\n  number: (n) => ({ number: n === null || n === undefined || Number.isNaN(n) ? null : n }),\n  date: (d) => ({ date: d ? { start: d } : null }),\n  select: (s) => ({ select: s ? { name: String(s).replace(/,/g, ' ').slice(0, 100) } : null }),\n  email: (s) => ({ email: s || null }),\n  phone: (s) => ({ phone_number: s || null }),\n  relation: (ids) => ({ relation: (ids || []).filter(Boolean).map((id) => ({ id })) }),\n};\n\n// ---- Notion property readers (for query results) ----\nfunction readProp(page, name) {\n  const p = page && page.properties && page.properties[name];\n  if (!p) return null;\n  switch (p.type) {\n    case 'title': case 'rich_text':\n      return (p[p.type] || []).map((t) => t.plain_text ?? (t.text && t.text.content) ?? '').join('') || null;\n    case 'number': return p.number;\n    case 'select': return p.select ? p.select.name : null;\n    case 'date': return p.date ? p.date.start : null;\n    case 'relation': return (p.relation || []).map((r) => r.id);\n    case 'email': return p.email;\n    case 'phone_number': return p.phone_number;\n    case 'checkbox': return p.checkbox;\n    default: return null;\n  }\n}\n\n// Flatten one or many Notion query responses (HTTP node with pagination emits one item per page).\nfunction notionResults(items) {\n  const out = [];\n  for (const it of items || []) {\n    const j = it && it.json ? it.json : it;\n    if (j && Array.isArray(j.results)) out.push(...j.results);\n    else if (j && j.body && Array.isArray(j.body.results)) out.push(...j.body.results);\n  }\n  return out;\n}\n\nfunction getConfig() {\n  return $('Config').first().json.config;\n}\n// ---- end shared helpers ----\n\n// ---- node: won_normalize.js ----\n// Turn the Pipedrive deal (+ deal field definitions) into clean policy/client/commission data.\nconst cfg = getConfig();\nconst deal = $('Get Deal').first().json.data;\nif (!deal) throw new Error('Pipedrive returned no deal data');\nconst fieldDefs = ($('Get Deal Fields').first().json.data) || [];\n\nfunction fieldValue(nameOrKey) {\n  if (!nameOrKey) return null;\n  const want = String(nameOrKey).trim().toLowerCase();\n  const def = fieldDefs.find((f) => f.key === nameOrKey) ||\n    fieldDefs.find((f) => String(f.name || '').trim().toLowerCase() === want);\n  const key = def ? def.key : nameOrKey;\n  let raw = deal[key];\n  if (raw && typeof raw === 'object' && !Array.isArray(raw) && 'value' in raw) raw = raw.value; // API v2 shape\n  if (raw === undefined || raw === null || raw === '') return null;\n  if (def && Array.isArray(def.options) && def.options.length) {           // enum / set: ids -> labels\n    const labels = String(raw).split(',').map((id) => {\n      const opt = def.options.find((o) => String(o.id) === id.trim());\n      return opt ? opt.label : id.trim();\n    });\n    return labels.join(', ');\n  }\n  return raw;\n}\nfunction refId(v) { return v && typeof v === 'object' ? (v.value ?? v.id ?? null) : (v ?? null); }\nfunction refName(v, fallback) { return (v && typeof v === 'object' && v.name) || fallback || null; }\nfunction primary(list) {\n  if (!Array.isArray(list)) return typeof list === 'string' ? list : null;\n  const p = list.find((x) => x.primary) || list[0];\n  return p ? (p.value || null) : null;\n}\n\nconst F = cfg.pipedrive.fields;\nconst B = cfg.business;\nconst today = cfg.today;\nconst orgId = toNumber(refId(deal.org_id));\nconst personId = toNumber(refId(deal.person_id));\nconst orgName = refName(deal.org_id, deal.org_name);\nconst personName = refName(deal.person_id, deal.person_name);\nconst clientName = (orgName || personName || `Pipedrive deal ${deal.id} client`).trim();\n\nconst wonDate = toIsoDate(deal.won_time) || today;\nconst startDate = toIsoDate(fieldValue(F.startDate)) || wonDate;\nconst endDate = toIsoDate(fieldValue(F.endDate)) || addDays(addYears(startDate, 1), -1);\nconst lineOfBusiness = normalizeLob(fieldValue(F.lineOfBusiness));\nconst premium = toNumber(deal.value) || 0;\nconst currency = (deal.currency || B.defaultCurrency).toUpperCase();\nconst rateFromDeal = toRate(fieldValue(F.commissionRate));\nconst commissionRate = rateFromDeal ?? B.defaultCommissionRate;\nconst commissionAmount = round2(premium * commissionRate);\nconst policyNumber = fieldValue(F.policyNumber) ? String(fieldValue(F.policyNumber)).trim() : null;\n\nconst warnings = [];\nif (!premium) warnings.push('Deal value is 0 — premium and commission recorded as 0');\nif (rateFromDeal === null) warnings.push(`No commission rate on deal — default ${commissionRate * 100}% used`);\nif (!policyNumber) warnings.push('No policy number on deal yet');\nif (endDate <= startDate) warnings.push('Policy end date is not after start date');\n\nconst normalized = {\n  dealId: Number(deal.id),\n  dealTitle: deal.title || null,\n  client: {\n    name: clientName,\n    pipedriveOrgId: orgId,\n    pipedrivePersonId: personId,\n    contactName: personName,\n    email: primary(deal.person_id && deal.person_id.email),\n    phone: primary(deal.person_id && deal.person_id.phone),\n  },\n  policy: {\n    name: `${clientName} – ${lineOfBusiness} – ${startDate.slice(0, 4)}`,\n    policyNumber,\n    lineOfBusiness,\n    insurer: fieldValue(F.insurer) ? String(fieldValue(F.insurer)) : null,\n    currency,\n    premium,\n    sumInsured: toNumber(fieldValue(F.sumInsured)),\n    commissionRate,\n    startDate,\n    endDate,\n    wonDate,\n  },\n  commission: {\n    name: `Commission – ${clientName} – ${lineOfBusiness} – ${startDate.slice(0, 4)}`,\n    amount: commissionAmount,\n    dueDate: addDays(startDate, B.commissionDueDays),\n  },\n  warnings,\n};\n\n// Match an existing client by Pipedrive organization id, or by exact name when there is no org.\nnormalized.clientQuery = orgId\n  ? { filter: { property: 'Pipedrive Org ID', number: { equals: orgId } }, page_size: 1 }\n  : { filter: { property: 'Name', title: { equals: clientName } }, page_size: 1 };\n\nreturn [{ json: normalized }];\n"
+        },
+        "id": "a92c697a-98cb-5d87-b946-0f80b8dfe2ad",
+        "name": "Normalize Deal",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          1100,
+          0
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "=https://api.notion.com/v1/databases/{{ $('Config').first().json.config.notion.clientsDb }}/query",
+          "authentication": "predefinedCredentialType",
+          "nodeCredentialType": "notionApi",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Notion-Version",
+                "value": "2022-06-28"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify($json.clientQuery) }}",
+          "options": {}
+        },
+        "id": "c3722f14-23c6-5cb9-a168-c4bce2cfcb24",
+        "name": "Find Client",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          1320,
+          0
+        ],
+        "credentials": {
+          "notionApi": {
+            "id": "__N8N_CRED_NOTION_ID__",
+            "name": "Notion – Broker CRM"
+          }
+        },
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 2000
+      },
+      {
+        "parameters": {
+          "jsCode": "// ---- shared helpers (prepended to every Code node by n8n/build_workflows.py) ----\nconst LINES_OF_BUSINESS = [\n  'Property All Risks', 'Business Interruption', 'Engineering', 'Liability',\n  'Product Liability', 'Environmental Liability', 'Cyber', 'D&O',\n  'Professional Indemnity', 'Marine', 'Political Violence', 'Event Cancellation',\n  'Trade Credit', 'Other',\n];\nconst LOB_ALIASES = {\n  'par': 'Property All Risks', 'property': 'Property All Risks', 'fire': 'Property All Risks',\n  'bi': 'Business Interruption', 'loss of profits': 'Business Interruption',\n  'car': 'Engineering', 'ear': 'Engineering', 'machinery breakdown': 'Engineering',\n  'contractors all risks': 'Engineering', 'erection all risks': 'Engineering',\n  'gl': 'Liability', 'public liability': 'Liability', 'third party liability': 'Liability',\n  'general liability': 'Liability', 'tpl': 'Liability',\n  'cyber & ransomware': 'Cyber', 'cyber and ransomware': 'Cyber', 'ransomware': 'Cyber',\n  'do': 'D&O', 'd and o': 'D&O', 'directors and officers': 'D&O', 'directors & officers': 'D&O',\n  'pi': 'Professional Indemnity', 'e&o': 'Professional Indemnity', 'errors and omissions': 'Professional Indemnity',\n  'cargo': 'Marine', 'marine cargo': 'Marine', 'marine hull': 'Marine',\n  'pv': 'Political Violence', 'terrorism': 'Political Violence', 'srcc': 'Political Violence',\n  'credit': 'Trade Credit', 'product': 'Product Liability', 'products liability': 'Product Liability',\n  'environmental': 'Environmental Liability', 'pollution': 'Environmental Liability',\n};\n\nfunction normalizeLob(value) {\n  if (value === null || value === undefined) return 'Other';\n  const raw = String(value).trim();\n  if (!raw) return 'Other';\n  const lower = raw.toLowerCase();\n  const exact = LINES_OF_BUSINESS.find((l) => l.toLowerCase() === lower);\n  if (exact) return exact;\n  if (LOB_ALIASES[lower]) return LOB_ALIASES[lower];\n  const partial = LINES_OF_BUSINESS.find((l) => l !== 'Other' && lower.includes(l.toLowerCase()));\n  return partial || 'Other';\n}\n\n// Dates are plain 'YYYY-MM-DD' strings handled in UTC to avoid DST drift.\nfunction todayIn(timeZone, override) {\n  if (override) return String(override).slice(0, 10);\n  const parts = new Intl.DateTimeFormat('en-CA', {\n    timeZone: timeZone || 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',\n  }).format(new Date());\n  return parts; // en-CA formats as YYYY-MM-DD\n}\nfunction isIsoDate(s) { return typeof s === 'string' && /^\\d{4}-\\d{2}-\\d{2}/.test(s) && !isNaN(Date.parse(s.slice(0, 10))); }\nfunction toIsoDate(value) {\n  if (value === null || value === undefined || value === '') return null;\n  const s = String(value).trim();\n  if (isIsoDate(s)) return s.slice(0, 10);\n  const m = s.match(/^(\\d{1,2})[\\/.-](\\d{1,2})[\\/.-](\\d{4})$/); // DD/MM/YYYY (Egyptian convention)\n  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;\n  return null;\n}\nfunction addDays(iso, n) {\n  const d = new Date(iso.slice(0, 10) + 'T00:00:00Z');\n  d.setUTCDate(d.getUTCDate() + n);\n  return d.toISOString().slice(0, 10);\n}\nfunction addYears(iso, n) {\n  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);\n  const out = new Date(Date.UTC(y + n, m - 1, d));\n  if (out.getUTCMonth() !== m - 1) out.setUTCDate(0); // 29 Feb -> 28 Feb\n  return out.toISOString().slice(0, 10);\n}\nfunction daysBetween(fromIso, toIso) {\n  return Math.round((Date.parse(toIso.slice(0, 10) + 'T00:00:00Z') - Date.parse(fromIso.slice(0, 10) + 'T00:00:00Z')) / 86400000);\n}\n\nfunction toNumber(value) {\n  if (value === null || value === undefined || value === '') return null;\n  if (typeof value === 'number') return Number.isFinite(value) ? value : null;\n  const n = Number(String(value).replace(/[,\\s%]/g, ''));\n  return Number.isFinite(n) ? n : null;\n}\nfunction round2(n) { return Math.round((n + Number.EPSILON) * 100) / 100; }\n// Accepts 12.5, \"12.5%\", 0.125 -> returns a fraction (0.125) as Notion \"percent\" expects.\n// Values >= 1 are read as percentages (a 100% brokerage rate is never realistic; \"1\" means 1%).\nfunction toRate(value) {\n  const n = toNumber(value);\n  if (n === null || n <= 0) return null;\n  return n >= 1 ? Math.round(n * 10000) / 1000000 : n;\n}\n\n// ---- Notion property builders ----\nconst N = {\n  title: (s) => ({ title: [{ type: 'text', text: { content: String(s ?? '').slice(0, 2000) } }] }),\n  text: (s) => ({ rich_text: s ? [{ type: 'text', text: { content: String(s).slice(0, 2000) } }] : [] }),\n  number: (n) => ({ number: n === null || n === undefined || Number.isNaN(n) ? null : n }),\n  date: (d) => ({ date: d ? { start: d } : null }),\n  select: (s) => ({ select: s ? { name: String(s).replace(/,/g, ' ').slice(0, 100) } : null }),\n  email: (s) => ({ email: s || null }),\n  phone: (s) => ({ phone_number: s || null }),\n  relation: (ids) => ({ relation: (ids || []).filter(Boolean).map((id) => ({ id })) }),\n};\n\n// ---- Notion property readers (for query results) ----\nfunction readProp(page, name) {\n  const p = page && page.properties && page.properties[name];\n  if (!p) return null;\n  switch (p.type) {\n    case 'title': case 'rich_text':\n      return (p[p.type] || []).map((t) => t.plain_text ?? (t.text && t.text.content) ?? '').join('') || null;\n    case 'number': return p.number;\n    case 'select': return p.select ? p.select.name : null;\n    case 'date': return p.date ? p.date.start : null;\n    case 'relation': return (p.relation || []).map((r) => r.id);\n    case 'email': return p.email;\n    case 'phone_number': return p.phone_number;\n    case 'checkbox': return p.checkbox;\n    default: return null;\n  }\n}\n\n// Flatten one or many Notion query responses (HTTP node with pagination emits one item per page).\nfunction notionResults(items) {\n  const out = [];\n  for (const it of items || []) {\n    const j = it && it.json ? it.json : it;\n    if (j && Array.isArray(j.results)) out.push(...j.results);\n    else if (j && j.body && Array.isArray(j.body.results)) out.push(...j.body.results);\n  }\n  return out;\n}\n\nfunction getConfig() {\n  return $('Config').first().json.config;\n}\n// ---- end shared helpers ----\n\n// ---- node: won_resolve_client.js ----\n// Existing client? -> pass its id. Otherwise prepare the create request.\nconst cfg = getConfig();\nconst d = $('Normalize Deal').first().json;\nconst found = notionResults($input.all());\nif (found.length) return [{ json: { exists: true, id: found[0].id } }];\nconst c = d.client;\nreturn [{ json: { exists: false, createBody: {\n  parent: { database_id: cfg.notion.clientsDb },\n  properties: {\n    'Name': N.title(c.name),\n    'Pipedrive Org ID': N.number(c.pipedriveOrgId),\n    'Pipedrive Person ID': N.number(c.pipedrivePersonId),\n    'Contact Name': N.text(c.contactName),\n    'Contact Email': N.email(c.email),\n    'Contact Phone': N.phone(c.phone),\n    'Status': N.select('Active'),\n    'Source': N.select('Pipedrive'),\n  },\n} } }];\n"
+        },
+        "id": "dab46236-f42c-5c73-9a04-ce68b9d780bf",
+        "name": "Resolve Client",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          1540,
+          0
+        ]
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            },
+            "conditions": [
+              {
+                "id": "a5ae8ef4-999f-56af-9648-0e06894889dc",
+                "leftValue": "={{ $json.exists }}",
+                "rightValue": "",
+                "operator": {
+                  "type": "boolean",
+                  "operation": "true",
+                  "singleValue": true
+                }
+              }
+            ],
+            "combinator": "and"
+          },
+          "options": {}
+        },
+        "id": "18b4a113-e994-5f43-9f92-52308fdb5af3",
+        "name": "Client Exists?",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2,
+        "position": [
+          1760,
+          0
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "https://api.notion.com/v1/pages",
+          "authentication": "predefinedCredentialType",
+          "nodeCredentialType": "notionApi",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Notion-Version",
+                "value": "2022-06-28"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify($json.createBody) }}",
+          "options": {}
+        },
+        "id": "fe114f40-ae7f-535f-9d35-de8fd0fdbe0b",
+        "name": "Create Client",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          1980,
+          200
+        ],
+        "credentials": {
+          "notionApi": {
+            "id": "__N8N_CRED_NOTION_ID__",
+            "name": "Notion – Broker CRM"
+          }
+        },
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 2000
+      },
+      {
+        "parameters": {
+          "jsCode": "// ---- shared helpers (prepended to every Code node by n8n/build_workflows.py) ----\nconst LINES_OF_BUSINESS = [\n  'Property All Risks', 'Business Interruption', 'Engineering', 'Liability',\n  'Product Liability', 'Environmental Liability', 'Cyber', 'D&O',\n  'Professional Indemnity', 'Marine', 'Political Violence', 'Event Cancellation',\n  'Trade Credit', 'Other',\n];\nconst LOB_ALIASES = {\n  'par': 'Property All Risks', 'property': 'Property All Risks', 'fire': 'Property All Risks',\n  'bi': 'Business Interruption', 'loss of profits': 'Business Interruption',\n  'car': 'Engineering', 'ear': 'Engineering', 'machinery breakdown': 'Engineering',\n  'contractors all risks': 'Engineering', 'erection all risks': 'Engineering',\n  'gl': 'Liability', 'public liability': 'Liability', 'third party liability': 'Liability',\n  'general liability': 'Liability', 'tpl': 'Liability',\n  'cyber & ransomware': 'Cyber', 'cyber and ransomware': 'Cyber', 'ransomware': 'Cyber',\n  'do': 'D&O', 'd and o': 'D&O', 'directors and officers': 'D&O', 'directors & officers': 'D&O',\n  'pi': 'Professional Indemnity', 'e&o': 'Professional Indemnity', 'errors and omissions': 'Professional Indemnity',\n  'cargo': 'Marine', 'marine cargo': 'Marine', 'marine hull': 'Marine',\n  'pv': 'Political Violence', 'terrorism': 'Political Violence', 'srcc': 'Political Violence',\n  'credit': 'Trade Credit', 'product': 'Product Liability', 'products liability': 'Product Liability',\n  'environmental': 'Environmental Liability', 'pollution': 'Environmental Liability',\n};\n\nfunction normalizeLob(value) {\n  if (value === null || value === undefined) return 'Other';\n  const raw = String(value).trim();\n  if (!raw) return 'Other';\n  const lower = raw.toLowerCase();\n  const exact = LINES_OF_BUSINESS.find((l) => l.toLowerCase() === lower);\n  if (exact) return exact;\n  if (LOB_ALIASES[lower]) return LOB_ALIASES[lower];\n  const partial = LINES_OF_BUSINESS.find((l) => l !== 'Other' && lower.includes(l.toLowerCase()));\n  return partial || 'Other';\n}\n\n// Dates are plain 'YYYY-MM-DD' strings handled in UTC to avoid DST drift.\nfunction todayIn(timeZone, override) {\n  if (override) return String(override).slice(0, 10);\n  const parts = new Intl.DateTimeFormat('en-CA', {\n    timeZone: timeZone || 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',\n  }).format(new Date());\n  return parts; // en-CA formats as YYYY-MM-DD\n}\nfunction isIsoDate(s) { return typeof s === 'string' && /^\\d{4}-\\d{2}-\\d{2}/.test(s) && !isNaN(Date.parse(s.slice(0, 10))); }\nfunction toIsoDate(value) {\n  if (value === null || value === undefined || value === '') return null;\n  const s = String(value).trim();\n  if (isIsoDate(s)) return s.slice(0, 10);\n  const m = s.match(/^(\\d{1,2})[\\/.-](\\d{1,2})[\\/.-](\\d{4})$/); // DD/MM/YYYY (Egyptian convention)\n  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;\n  return null;\n}\nfunction addDays(iso, n) {\n  const d = new Date(iso.slice(0, 10) + 'T00:00:00Z');\n  d.setUTCDate(d.getUTCDate() + n);\n  return d.toISOString().slice(0, 10);\n}\nfunction addYears(iso, n) {\n  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);\n  const out = new Date(Date.UTC(y + n, m - 1, d));\n  if (out.getUTCMonth() !== m - 1) out.setUTCDate(0); // 29 Feb -> 28 Feb\n  return out.toISOString().slice(0, 10);\n}\nfunction daysBetween(fromIso, toIso) {\n  return Math.round((Date.parse(toIso.slice(0, 10) + 'T00:00:00Z') - Date.parse(fromIso.slice(0, 10) + 'T00:00:00Z')) / 86400000);\n}\n\nfunction toNumber(value) {\n  if (value === null || value === undefined || value === '') return null;\n  if (typeof value === 'number') return Number.isFinite(value) ? value : null;\n  const n = Number(String(value).replace(/[,\\s%]/g, ''));\n  return Number.isFinite(n) ? n : null;\n}\nfunction round2(n) { return Math.round((n + Number.EPSILON) * 100) / 100; }\n// Accepts 12.5, \"12.5%\", 0.125 -> returns a fraction (0.125) as Notion \"percent\" expects.\n// Values >= 1 are read as percentages (a 100% brokerage rate is never realistic; \"1\" means 1%).\nfunction toRate(value) {\n  const n = toNumber(value);\n  if (n === null || n <= 0) return null;\n  return n >= 1 ? Math.round(n * 10000) / 1000000 : n;\n}\n\n// ---- Notion property builders ----\nconst N = {\n  title: (s) => ({ title: [{ type: 'text', text: { content: String(s ?? '').slice(0, 2000) } }] }),\n  text: (s) => ({ rich_text: s ? [{ type: 'text', text: { content: String(s).slice(0, 2000) } }] : [] }),\n  number: (n) => ({ number: n === null || n === undefined || Number.isNaN(n) ? null : n }),\n  date: (d) => ({ date: d ? { start: d } : null }),\n  select: (s) => ({ select: s ? { name: String(s).replace(/,/g, ' ').slice(0, 100) } : null }),\n  email: (s) => ({ email: s || null }),\n  phone: (s) => ({ phone_number: s || null }),\n  relation: (ids) => ({ relation: (ids || []).filter(Boolean).map((id) => ({ id })) }),\n};\n\n// ---- Notion property readers (for query results) ----\nfunction readProp(page, name) {\n  const p = page && page.properties && page.properties[name];\n  if (!p) return null;\n  switch (p.type) {\n    case 'title': case 'rich_text':\n      return (p[p.type] || []).map((t) => t.plain_text ?? (t.text && t.text.content) ?? '').join('') || null;\n    case 'number': return p.number;\n    case 'select': return p.select ? p.select.name : null;\n    case 'date': return p.date ? p.date.start : null;\n    case 'relation': return (p.relation || []).map((r) => r.id);\n    case 'email': return p.email;\n    case 'phone_number': return p.phone_number;\n    case 'checkbox': return p.checkbox;\n    default: return null;\n  }\n}\n\n// Flatten one or many Notion query responses (HTTP node with pagination emits one item per page).\nfunction notionResults(items) {\n  const out = [];\n  for (const it of items || []) {\n    const j = it && it.json ? it.json : it;\n    if (j && Array.isArray(j.results)) out.push(...j.results);\n    else if (j && j.body && Array.isArray(j.body.results)) out.push(...j.body.results);\n  }\n  return out;\n}\n\nfunction getConfig() {\n  return $('Config').first().json.config;\n}\n// ---- end shared helpers ----\n\n// ---- node: won_client_ref.js ----\n// Single point where both branches (existing / newly created client) meet.\nconst id = $input.first().json.id;\nif (!id) throw new Error('Client id missing after create/find');\nreturn [{ json: { clientId: id } }];\n"
+        },
+        "id": "3247ae5a-6f5e-550b-9d0a-2959fc940151",
+        "name": "Client Ref",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          2200,
+          0
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "=https://api.notion.com/v1/databases/{{ $('Config').first().json.config.notion.policiesDb }}/query",
+          "authentication": "predefinedCredentialType",
+          "nodeCredentialType": "notionApi",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Notion-Version",
+                "value": "2022-06-28"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ filter: { property: 'Pipedrive Deal ID', number: { equals: $('Normalize Deal').first().json.dealId } }, page_size: 1 }) }}",
+          "options": {}
+        },
+        "id": "afc0f500-8dfc-5f58-a475-7906ac7a189f",
+        "name": "Find Policy",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          2420,
+          0
+        ],
+        "credentials": {
+          "notionApi": {
+            "id": "__N8N_CRED_NOTION_ID__",
+            "name": "Notion – Broker CRM"
+          }
+        },
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 2000
+      },
+      {
+        "parameters": {
+          "jsCode": "// ---- shared helpers (prepended to every Code node by n8n/build_workflows.py) ----\nconst LINES_OF_BUSINESS = [\n  'Property All Risks', 'Business Interruption', 'Engineering', 'Liability',\n  'Product Liability', 'Environmental Liability', 'Cyber', 'D&O',\n  'Professional Indemnity', 'Marine', 'Political Violence', 'Event Cancellation',\n  'Trade Credit', 'Other',\n];\nconst LOB_ALIASES = {\n  'par': 'Property All Risks', 'property': 'Property All Risks', 'fire': 'Property All Risks',\n  'bi': 'Business Interruption', 'loss of profits': 'Business Interruption',\n  'car': 'Engineering', 'ear': 'Engineering', 'machinery breakdown': 'Engineering',\n  'contractors all risks': 'Engineering', 'erection all risks': 'Engineering',\n  'gl': 'Liability', 'public liability': 'Liability', 'third party liability': 'Liability',\n  'general liability': 'Liability', 'tpl': 'Liability',\n  'cyber & ransomware': 'Cyber', 'cyber and ransomware': 'Cyber', 'ransomware': 'Cyber',\n  'do': 'D&O', 'd and o': 'D&O', 'directors and officers': 'D&O', 'directors & officers': 'D&O',\n  'pi': 'Professional Indemnity', 'e&o': 'Professional Indemnity', 'errors and omissions': 'Professional Indemnity',\n  'cargo': 'Marine', 'marine cargo': 'Marine', 'marine hull': 'Marine',\n  'pv': 'Political Violence', 'terrorism': 'Political Violence', 'srcc': 'Political Violence',\n  'credit': 'Trade Credit', 'product': 'Product Liability', 'products liability': 'Product Liability',\n  'environmental': 'Environmental Liability', 'pollution': 'Environmental Liability',\n};\n\nfunction normalizeLob(value) {\n  if (value === null || value === undefined) return 'Other';\n  const raw = String(value).trim();\n  if (!raw) return 'Other';\n  const lower = raw.toLowerCase();\n  const exact = LINES_OF_BUSINESS.find((l) => l.toLowerCase() === lower);\n  if (exact) return exact;\n  if (LOB_ALIASES[lower]) return LOB_ALIASES[lower];\n  const partial = LINES_OF_BUSINESS.find((l) => l !== 'Other' && lower.includes(l.toLowerCase()));\n  return partial || 'Other';\n}\n\n// Dates are plain 'YYYY-MM-DD' strings handled in UTC to avoid DST drift.\nfunction todayIn(timeZone, override) {\n  if (override) return String(override).slice(0, 10);\n  const parts = new Intl.DateTimeFormat('en-CA', {\n    timeZone: timeZone || 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',\n  }).format(new Date());\n  return parts; // en-CA formats as YYYY-MM-DD\n}\nfunction isIsoDate(s) { return typeof s === 'string' && /^\\d{4}-\\d{2}-\\d{2}/.test(s) && !isNaN(Date.parse(s.slice(0, 10))); }\nfunction toIsoDate(value) {\n  if (value === null || value === undefined || value === '') return null;\n  const s = String(value).trim();\n  if (isIsoDate(s)) return s.slice(0, 10);\n  const m = s.match(/^(\\d{1,2})[\\/.-](\\d{1,2})[\\/.-](\\d{4})$/); // DD/MM/YYYY (Egyptian convention)\n  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;\n  return null;\n}\nfunction addDays(iso, n) {\n  const d = new Date(iso.slice(0, 10) + 'T00:00:00Z');\n  d.setUTCDate(d.getUTCDate() + n);\n  return d.toISOString().slice(0, 10);\n}\nfunction addYears(iso, n) {\n  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);\n  const out = new Date(Date.UTC(y + n, m - 1, d));\n  if (out.getUTCMonth() !== m - 1) out.setUTCDate(0); // 29 Feb -> 28 Feb\n  return out.toISOString().slice(0, 10);\n}\nfunction daysBetween(fromIso, toIso) {\n  return Math.round((Date.parse(toIso.slice(0, 10) + 'T00:00:00Z') - Date.parse(fromIso.slice(0, 10) + 'T00:00:00Z')) / 86400000);\n}\n\nfunction toNumber(value) {\n  if (value === null || value === undefined || value === '') return null;\n  if (typeof value === 'number') return Number.isFinite(value) ? value : null;\n  const n = Number(String(value).replace(/[,\\s%]/g, ''));\n  return Number.isFinite(n) ? n : null;\n}\nfunction round2(n) { return Math.round((n + Number.EPSILON) * 100) / 100; }\n// Accepts 12.5, \"12.5%\", 0.125 -> returns a fraction (0.125) as Notion \"percent\" expects.\n// Values >= 1 are read as percentages (a 100% brokerage rate is never realistic; \"1\" means 1%).\nfunction toRate(value) {\n  const n = toNumber(value);\n  if (n === null || n <= 0) return null;\n  return n >= 1 ? Math.round(n * 10000) / 1000000 : n;\n}\n\n// ---- Notion property builders ----\nconst N = {\n  title: (s) => ({ title: [{ type: 'text', text: { content: String(s ?? '').slice(0, 2000) } }] }),\n  text: (s) => ({ rich_text: s ? [{ type: 'text', text: { content: String(s).slice(0, 2000) } }] : [] }),\n  number: (n) => ({ number: n === null || n === undefined || Number.isNaN(n) ? null : n }),\n  date: (d) => ({ date: d ? { start: d } : null }),\n  select: (s) => ({ select: s ? { name: String(s).replace(/,/g, ' ').slice(0, 100) } : null }),\n  email: (s) => ({ email: s || null }),\n  phone: (s) => ({ phone_number: s || null }),\n  relation: (ids) => ({ relation: (ids || []).filter(Boolean).map((id) => ({ id })) }),\n};\n\n// ---- Notion property readers (for query results) ----\nfunction readProp(page, name) {\n  const p = page && page.properties && page.properties[name];\n  if (!p) return null;\n  switch (p.type) {\n    case 'title': case 'rich_text':\n      return (p[p.type] || []).map((t) => t.plain_text ?? (t.text && t.text.content) ?? '').join('') || null;\n    case 'number': return p.number;\n    case 'select': return p.select ? p.select.name : null;\n    case 'date': return p.date ? p.date.start : null;\n    case 'relation': return (p.relation || []).map((r) => r.id);\n    case 'email': return p.email;\n    case 'phone_number': return p.phone_number;\n    case 'checkbox': return p.checkbox;\n    default: return null;\n  }\n}\n\n// Flatten one or many Notion query responses (HTTP node with pagination emits one item per page).\nfunction notionResults(items) {\n  const out = [];\n  for (const it of items || []) {\n    const j = it && it.json ? it.json : it;\n    if (j && Array.isArray(j.results)) out.push(...j.results);\n    else if (j && j.body && Array.isArray(j.body.results)) out.push(...j.body.results);\n  }\n  return out;\n}\n\nfunction getConfig() {\n  return $('Config').first().json.config;\n}\n// ---- end shared helpers ----\n\n// ---- node: won_resolve_policy.js ----\n// Idempotency: a policy for this Pipedrive deal already exists? -> reuse it, never duplicate.\nconst cfg = getConfig();\nconst d = $('Normalize Deal').first().json;\nconst clientId = $('Client Ref').first().json.clientId;\nconst found = notionResults($input.all());\nif (found.length) return [{ json: { exists: true, id: found[0].id } }];\nconst p = d.policy;\nreturn [{ json: { exists: false, createBody: {\n  parent: { database_id: cfg.notion.policiesDb },\n  properties: {\n    'Policy Name': N.title(p.name),\n    'Policy Number': N.text(p.policyNumber),\n    'Pipedrive Deal ID': N.number(d.dealId),\n    'Pipedrive Org ID': N.number(d.client.pipedriveOrgId),\n    'Client': N.relation([clientId]),\n    'Line of Business': N.select(p.lineOfBusiness),\n    'Insurer': N.text(p.insurer),\n    'Currency': N.select(p.currency),\n    'Gross Premium': N.number(p.premium),\n    'Sum Insured': N.number(p.sumInsured),\n    'Commission Rate': N.number(p.commissionRate),\n    'Start Date': N.date(p.startDate),\n    'End Date': N.date(p.endDate),\n    'Won Date': N.date(p.wonDate),\n    'Status': N.select('Active'),\n    'Renewal Status': N.select('Not Started'),\n  },\n} } }];\n"
+        },
+        "id": "ef938f4f-85c1-5d62-b31b-67824c1df0c1",
+        "name": "Resolve Policy",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          2640,
+          0
+        ]
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            },
+            "conditions": [
+              {
+                "id": "edca53b5-ea00-5130-b32b-3f937cedf7fe",
+                "leftValue": "={{ $json.exists }}",
+                "rightValue": "",
+                "operator": {
+                  "type": "boolean",
+                  "operation": "true",
+                  "singleValue": true
+                }
+              }
+            ],
+            "combinator": "and"
+          },
+          "options": {}
+        },
+        "id": "4b935bed-2e6e-5fbf-9713-2d3a6efb6ca3",
+        "name": "Policy Exists?",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2,
+        "position": [
+          2860,
+          0
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "https://api.notion.com/v1/pages",
+          "authentication": "predefinedCredentialType",
+          "nodeCredentialType": "notionApi",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Notion-Version",
+                "value": "2022-06-28"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify($json.createBody) }}",
+          "options": {}
+        },
+        "id": "3b414b08-1049-5b46-9c2d-689293742759",
+        "name": "Create Policy",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          3080,
+          200
+        ],
+        "credentials": {
+          "notionApi": {
+            "id": "__N8N_CRED_NOTION_ID__",
+            "name": "Notion – Broker CRM"
+          }
+        },
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 2000
+      },
+      {
+        "parameters": {
+          "jsCode": "// ---- shared helpers (prepended to every Code node by n8n/build_workflows.py) ----\nconst LINES_OF_BUSINESS = [\n  'Property All Risks', 'Business Interruption', 'Engineering', 'Liability',\n  'Product Liability', 'Environmental Liability', 'Cyber', 'D&O',\n  'Professional Indemnity', 'Marine', 'Political Violence', 'Event Cancellation',\n  'Trade Credit', 'Other',\n];\nconst LOB_ALIASES = {\n  'par': 'Property All Risks', 'property': 'Property All Risks', 'fire': 'Property All Risks',\n  'bi': 'Business Interruption', 'loss of profits': 'Business Interruption',\n  'car': 'Engineering', 'ear': 'Engineering', 'machinery breakdown': 'Engineering',\n  'contractors all risks': 'Engineering', 'erection all risks': 'Engineering',\n  'gl': 'Liability', 'public liability': 'Liability', 'third party liability': 'Liability',\n  'general liability': 'Liability', 'tpl': 'Liability',\n  'cyber & ransomware': 'Cyber', 'cyber and ransomware': 'Cyber', 'ransomware': 'Cyber',\n  'do': 'D&O', 'd and o': 'D&O', 'directors and officers': 'D&O', 'directors & officers': 'D&O',\n  'pi': 'Professional Indemnity', 'e&o': 'Professional Indemnity', 'errors and omissions': 'Professional Indemnity',\n  'cargo': 'Marine', 'marine cargo': 'Marine', 'marine hull': 'Marine',\n  'pv': 'Political Violence', 'terrorism': 'Political Violence', 'srcc': 'Political Violence',\n  'credit': 'Trade Credit', 'product': 'Product Liability', 'products liability': 'Product Liability',\n  'environmental': 'Environmental Liability', 'pollution': 'Environmental Liability',\n};\n\nfunction normalizeLob(value) {\n  if (value === null || value === undefined) return 'Other';\n  const raw = String(value).trim();\n  if (!raw) return 'Other';\n  const lower = raw.toLowerCase();\n  const exact = LINES_OF_BUSINESS.find((l) => l.toLowerCase() === lower);\n  if (exact) return exact;\n  if (LOB_ALIASES[lower]) return LOB_ALIASES[lower];\n  const partial = LINES_OF_BUSINESS.find((l) => l !== 'Other' && lower.includes(l.toLowerCase()));\n  return partial || 'Other';\n}\n\n// Dates are plain 'YYYY-MM-DD' strings handled in UTC to avoid DST drift.\nfunction todayIn(timeZone, override) {\n  if (override) return String(override).slice(0, 10);\n  const parts = new Intl.DateTimeFormat('en-CA', {\n    timeZone: timeZone || 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',\n  }).format(new Date());\n  return parts; // en-CA formats as YYYY-MM-DD\n}\nfunction isIsoDate(s) { return typeof s === 'string' && /^\\d{4}-\\d{2}-\\d{2}/.test(s) && !isNaN(Date.parse(s.slice(0, 10))); }\nfunction toIsoDate(value) {\n  if (value === null || value === undefined || value === '') return null;\n  const s = String(value).trim();\n  if (isIsoDate(s)) return s.slice(0, 10);\n  const m = s.match(/^(\\d{1,2})[\\/.-](\\d{1,2})[\\/.-](\\d{4})$/); // DD/MM/YYYY (Egyptian convention)\n  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;\n  return null;\n}\nfunction addDays(iso, n) {\n  const d = new Date(iso.slice(0, 10) + 'T00:00:00Z');\n  d.setUTCDate(d.getUTCDate() + n);\n  return d.toISOString().slice(0, 10);\n}\nfunction addYears(iso, n) {\n  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);\n  const out = new Date(Date.UTC(y + n, m - 1, d));\n  if (out.getUTCMonth() !== m - 1) out.setUTCDate(0); // 29 Feb -> 28 Feb\n  return out.toISOString().slice(0, 10);\n}\nfunction daysBetween(fromIso, toIso) {\n  return Math.round((Date.parse(toIso.slice(0, 10) + 'T00:00:00Z') - Date.parse(fromIso.slice(0, 10) + 'T00:00:00Z')) / 86400000);\n}\n\nfunction toNumber(value) {\n  if (value === null || value === undefined || value === '') return null;\n  if (typeof value === 'number') return Number.isFinite(value) ? value : null;\n  const n = Number(String(value).replace(/[,\\s%]/g, ''));\n  return Number.isFinite(n) ? n : null;\n}\nfunction round2(n) { return Math.round((n + Number.EPSILON) * 100) / 100; }\n// Accepts 12.5, \"12.5%\", 0.125 -> returns a fraction (0.125) as Notion \"percent\" expects.\n// Values >= 1 are read as percentages (a 100% brokerage rate is never realistic; \"1\" means 1%).\nfunction toRate(value) {\n  const n = toNumber(value);\n  if (n === null || n <= 0) return null;\n  return n >= 1 ? Math.round(n * 10000) / 1000000 : n;\n}\n\n// ---- Notion property builders ----\nconst N = {\n  title: (s) => ({ title: [{ type: 'text', text: { content: String(s ?? '').slice(0, 2000) } }] }),\n  text: (s) => ({ rich_text: s ? [{ type: 'text', text: { content: String(s).slice(0, 2000) } }] : [] }),\n  number: (n) => ({ number: n === null || n === undefined || Number.isNaN(n) ? null : n }),\n  date: (d) => ({ date: d ? { start: d } : null }),\n  select: (s) => ({ select: s ? { name: String(s).replace(/,/g, ' ').slice(0, 100) } : null }),\n  email: (s) => ({ email: s || null }),\n  phone: (s) => ({ phone_number: s || null }),\n  relation: (ids) => ({ relation: (ids || []).filter(Boolean).map((id) => ({ id })) }),\n};\n\n// ---- Notion property readers (for query results) ----\nfunction readProp(page, name) {\n  const p = page && page.properties && page.properties[name];\n  if (!p) return null;\n  switch (p.type) {\n    case 'title': case 'rich_text':\n      return (p[p.type] || []).map((t) => t.plain_text ?? (t.text && t.text.content) ?? '').join('') || null;\n    case 'number': return p.number;\n    case 'select': return p.select ? p.select.name : null;\n    case 'date': return p.date ? p.date.start : null;\n    case 'relation': return (p.relation || []).map((r) => r.id);\n    case 'email': return p.email;\n    case 'phone_number': return p.phone_number;\n    case 'checkbox': return p.checkbox;\n    default: return null;\n  }\n}\n\n// Flatten one or many Notion query responses (HTTP node with pagination emits one item per page).\nfunction notionResults(items) {\n  const out = [];\n  for (const it of items || []) {\n    const j = it && it.json ? it.json : it;\n    if (j && Array.isArray(j.results)) out.push(...j.results);\n    else if (j && j.body && Array.isArray(j.body.results)) out.push(...j.body.results);\n  }\n  return out;\n}\n\nfunction getConfig() {\n  return $('Config').first().json.config;\n}\n// ---- end shared helpers ----\n\n// ---- node: won_policy_ref.js ----\nconst id = $input.first().json.id;\nif (!id) throw new Error('Policy id missing after create/find');\nreturn [{ json: { policyId: id } }];\n"
+        },
+        "id": "984bbd9f-45ad-529f-a883-f614bc93274f",
+        "name": "Policy Ref",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          3300,
+          0
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "=https://api.notion.com/v1/databases/{{ $('Config').first().json.config.notion.commissionsDb }}/query",
+          "authentication": "predefinedCredentialType",
+          "nodeCredentialType": "notionApi",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Notion-Version",
+                "value": "2022-06-28"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ filter: { property: 'Pipedrive Deal ID', number: { equals: $('Normalize Deal').first().json.dealId } }, page_size: 1 }) }}",
+          "options": {}
+        },
+        "id": "55be7bbf-764f-5b12-9c2b-001181585850",
+        "name": "Find Commission",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          3520,
+          0
+        ],
+        "credentials": {
+          "notionApi": {
+            "id": "__N8N_CRED_NOTION_ID__",
+            "name": "Notion – Broker CRM"
+          }
+        },
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 2000
+      },
+      {
+        "parameters": {
+          "jsCode": "// ---- shared helpers (prepended to every Code node by n8n/build_workflows.py) ----\nconst LINES_OF_BUSINESS = [\n  'Property All Risks', 'Business Interruption', 'Engineering', 'Liability',\n  'Product Liability', 'Environmental Liability', 'Cyber', 'D&O',\n  'Professional Indemnity', 'Marine', 'Political Violence', 'Event Cancellation',\n  'Trade Credit', 'Other',\n];\nconst LOB_ALIASES = {\n  'par': 'Property All Risks', 'property': 'Property All Risks', 'fire': 'Property All Risks',\n  'bi': 'Business Interruption', 'loss of profits': 'Business Interruption',\n  'car': 'Engineering', 'ear': 'Engineering', 'machinery breakdown': 'Engineering',\n  'contractors all risks': 'Engineering', 'erection all risks': 'Engineering',\n  'gl': 'Liability', 'public liability': 'Liability', 'third party liability': 'Liability',\n  'general liability': 'Liability', 'tpl': 'Liability',\n  'cyber & ransomware': 'Cyber', 'cyber and ransomware': 'Cyber', 'ransomware': 'Cyber',\n  'do': 'D&O', 'd and o': 'D&O', 'directors and officers': 'D&O', 'directors & officers': 'D&O',\n  'pi': 'Professional Indemnity', 'e&o': 'Professional Indemnity', 'errors and omissions': 'Professional Indemnity',\n  'cargo': 'Marine', 'marine cargo': 'Marine', 'marine hull': 'Marine',\n  'pv': 'Political Violence', 'terrorism': 'Political Violence', 'srcc': 'Political Violence',\n  'credit': 'Trade Credit', 'product': 'Product Liability', 'products liability': 'Product Liability',\n  'environmental': 'Environmental Liability', 'pollution': 'Environmental Liability',\n};\n\nfunction normalizeLob(value) {\n  if (value === null || value === undefined) return 'Other';\n  const raw = String(value).trim();\n  if (!raw) return 'Other';\n  const lower = raw.toLowerCase();\n  const exact = LINES_OF_BUSINESS.find((l) => l.toLowerCase() === lower);\n  if (exact) return exact;\n  if (LOB_ALIASES[lower]) return LOB_ALIASES[lower];\n  const partial = LINES_OF_BUSINESS.find((l) => l !== 'Other' && lower.includes(l.toLowerCase()));\n  return partial || 'Other';\n}\n\n// Dates are plain 'YYYY-MM-DD' strings handled in UTC to avoid DST drift.\nfunction todayIn(timeZone, override) {\n  if (override) return String(override).slice(0, 10);\n  const parts = new Intl.DateTimeFormat('en-CA', {\n    timeZone: timeZone || 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',\n  }).format(new Date());\n  return parts; // en-CA formats as YYYY-MM-DD\n}\nfunction isIsoDate(s) { return typeof s === 'string' && /^\\d{4}-\\d{2}-\\d{2}/.test(s) && !isNaN(Date.parse(s.slice(0, 10))); }\nfunction toIsoDate(value) {\n  if (value === null || value === undefined || value === '') return null;\n  const s = String(value).trim();\n  if (isIsoDate(s)) return s.slice(0, 10);\n  const m = s.match(/^(\\d{1,2})[\\/.-](\\d{1,2})[\\/.-](\\d{4})$/); // DD/MM/YYYY (Egyptian convention)\n  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;\n  return null;\n}\nfunction addDays(iso, n) {\n  const d = new Date(iso.slice(0, 10) + 'T00:00:00Z');\n  d.setUTCDate(d.getUTCDate() + n);\n  return d.toISOString().slice(0, 10);\n}\nfunction addYears(iso, n) {\n  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);\n  const out = new Date(Date.UTC(y + n, m - 1, d));\n  if (out.getUTCMonth() !== m - 1) out.setUTCDate(0); // 29 Feb -> 28 Feb\n  return out.toISOString().slice(0, 10);\n}\nfunction daysBetween(fromIso, toIso) {\n  return Math.round((Date.parse(toIso.slice(0, 10) + 'T00:00:00Z') - Date.parse(fromIso.slice(0, 10) + 'T00:00:00Z')) / 86400000);\n}\n\nfunction toNumber(value) {\n  if (value === null || value === undefined || value === '') return null;\n  if (typeof value === 'number') return Number.isFinite(value) ? value : null;\n  const n = Number(String(value).replace(/[,\\s%]/g, ''));\n  return Number.isFinite(n) ? n : null;\n}\nfunction round2(n) { return Math.round((n + Number.EPSILON) * 100) / 100; }\n// Accepts 12.5, \"12.5%\", 0.125 -> returns a fraction (0.125) as Notion \"percent\" expects.\n// Values >= 1 are read as percentages (a 100% brokerage rate is never realistic; \"1\" means 1%).\nfunction toRate(value) {\n  const n = toNumber(value);\n  if (n === null || n <= 0) return null;\n  return n >= 1 ? Math.round(n * 10000) / 1000000 : n;\n}\n\n// ---- Notion property builders ----\nconst N = {\n  title: (s) => ({ title: [{ type: 'text', text: { content: String(s ?? '').slice(0, 2000) } }] }),\n  text: (s) => ({ rich_text: s ? [{ type: 'text', text: { content: String(s).slice(0, 2000) } }] : [] }),\n  number: (n) => ({ number: n === null || n === undefined || Number.isNaN(n) ? null : n }),\n  date: (d) => ({ date: d ? { start: d } : null }),\n  select: (s) => ({ select: s ? { name: String(s).replace(/,/g, ' ').slice(0, 100) } : null }),\n  email: (s) => ({ email: s || null }),\n  phone: (s) => ({ phone_number: s || null }),\n  relation: (ids) => ({ relation: (ids || []).filter(Boolean).map((id) => ({ id })) }),\n};\n\n// ---- Notion property readers (for query results) ----\nfunction readProp(page, name) {\n  const p = page && page.properties && page.properties[name];\n  if (!p) return null;\n  switch (p.type) {\n    case 'title': case 'rich_text':\n      return (p[p.type] || []).map((t) => t.plain_text ?? (t.text && t.text.content) ?? '').join('') || null;\n    case 'number': return p.number;\n    case 'select': return p.select ? p.select.name : null;\n    case 'date': return p.date ? p.date.start : null;\n    case 'relation': return (p.relation || []).map((r) => r.id);\n    case 'email': return p.email;\n    case 'phone_number': return p.phone_number;\n    case 'checkbox': return p.checkbox;\n    default: return null;\n  }\n}\n\n// Flatten one or many Notion query responses (HTTP node with pagination emits one item per page).\nfunction notionResults(items) {\n  const out = [];\n  for (const it of items || []) {\n    const j = it && it.json ? it.json : it;\n    if (j && Array.isArray(j.results)) out.push(...j.results);\n    else if (j && j.body && Array.isArray(j.body.results)) out.push(...j.body.results);\n  }\n  return out;\n}\n\nfunction getConfig() {\n  return $('Config').first().json.config;\n}\n// ---- end shared helpers ----\n\n// ---- node: won_resolve_commission.js ----\n// Idempotency: one commission record per Pipedrive deal.\nconst cfg = getConfig();\nconst d = $('Normalize Deal').first().json;\nconst clientId = $('Client Ref').first().json.clientId;\nconst policyId = $('Policy Ref').first().json.policyId;\nconst found = notionResults($input.all());\nif (found.length) return [{ json: { exists: true, id: found[0].id } }];\nreturn [{ json: { exists: false, createBody: {\n  parent: { database_id: cfg.notion.commissionsDb },\n  properties: {\n    'Name': N.title(d.commission.name),\n    'Pipedrive Deal ID': N.number(d.dealId),\n    'Policy': N.relation([policyId]),\n    'Client': N.relation([clientId]),\n    'Currency': N.select(d.policy.currency),\n    'Gross Premium': N.number(d.policy.premium),\n    'Commission Rate': N.number(d.policy.commissionRate),\n    'Amount': N.number(d.commission.amount),\n    'Due Date': N.date(d.commission.dueDate),\n    'Status': N.select('Expected'),\n  },\n} } }];\n"
+        },
+        "id": "45b8a6e2-d861-5ddd-979e-007c123b4a68",
+        "name": "Resolve Commission",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          3740,
+          0
+        ]
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            },
+            "conditions": [
+              {
+                "id": "2b5c5986-1b08-5ddb-99ba-3672e93545b7",
+                "leftValue": "={{ $json.exists }}",
+                "rightValue": "",
+                "operator": {
+                  "type": "boolean",
+                  "operation": "true",
+                  "singleValue": true
+                }
+              }
+            ],
+            "combinator": "and"
+          },
+          "options": {}
+        },
+        "id": "386388e6-6343-5072-a131-2b9d2ec122d4",
+        "name": "Commission Exists?",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2,
+        "position": [
+          3960,
+          0
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "https://api.notion.com/v1/pages",
+          "authentication": "predefinedCredentialType",
+          "nodeCredentialType": "notionApi",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Notion-Version",
+                "value": "2022-06-28"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify($json.createBody) }}",
+          "options": {}
+        },
+        "id": "ed6372c1-a524-5c61-b156-a8fcfd39cad5",
+        "name": "Create Commission",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          4180,
+          200
+        ],
+        "credentials": {
+          "notionApi": {
+            "id": "__N8N_CRED_NOTION_ID__",
+            "name": "Notion – Broker CRM"
+          }
+        },
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 2000
+      },
+      {
+        "parameters": {
+          "jsCode": "// ---- shared helpers (prepended to every Code node by n8n/build_workflows.py) ----\nconst LINES_OF_BUSINESS = [\n  'Property All Risks', 'Business Interruption', 'Engineering', 'Liability',\n  'Product Liability', 'Environmental Liability', 'Cyber', 'D&O',\n  'Professional Indemnity', 'Marine', 'Political Violence', 'Event Cancellation',\n  'Trade Credit', 'Other',\n];\nconst LOB_ALIASES = {\n  'par': 'Property All Risks', 'property': 'Property All Risks', 'fire': 'Property All Risks',\n  'bi': 'Business Interruption', 'loss of profits': 'Business Interruption',\n  'car': 'Engineering', 'ear': 'Engineering', 'machinery breakdown': 'Engineering',\n  'contractors all risks': 'Engineering', 'erection all risks': 'Engineering',\n  'gl': 'Liability', 'public liability': 'Liability', 'third party liability': 'Liability',\n  'general liability': 'Liability', 'tpl': 'Liability',\n  'cyber & ransomware': 'Cyber', 'cyber and ransomware': 'Cyber', 'ransomware': 'Cyber',\n  'do': 'D&O', 'd and o': 'D&O', 'directors and officers': 'D&O', 'directors & officers': 'D&O',\n  'pi': 'Professional Indemnity', 'e&o': 'Professional Indemnity', 'errors and omissions': 'Professional Indemnity',\n  'cargo': 'Marine', 'marine cargo': 'Marine', 'marine hull': 'Marine',\n  'pv': 'Political Violence', 'terrorism': 'Political Violence', 'srcc': 'Political Violence',\n  'credit': 'Trade Credit', 'product': 'Product Liability', 'products liability': 'Product Liability',\n  'environmental': 'Environmental Liability', 'pollution': 'Environmental Liability',\n};\n\nfunction normalizeLob(value) {\n  if (value === null || value === undefined) return 'Other';\n  const raw = String(value).trim();\n  if (!raw) return 'Other';\n  const lower = raw.toLowerCase();\n  const exact = LINES_OF_BUSINESS.find((l) => l.toLowerCase() === lower);\n  if (exact) return exact;\n  if (LOB_ALIASES[lower]) return LOB_ALIASES[lower];\n  const partial = LINES_OF_BUSINESS.find((l) => l !== 'Other' && lower.includes(l.toLowerCase()));\n  return partial || 'Other';\n}\n\n// Dates are plain 'YYYY-MM-DD' strings handled in UTC to avoid DST drift.\nfunction todayIn(timeZone, override) {\n  if (override) return String(override).slice(0, 10);\n  const parts = new Intl.DateTimeFormat('en-CA', {\n    timeZone: timeZone || 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',\n  }).format(new Date());\n  return parts; // en-CA formats as YYYY-MM-DD\n}\nfunction isIsoDate(s) { return typeof s === 'string' && /^\\d{4}-\\d{2}-\\d{2}/.test(s) && !isNaN(Date.parse(s.slice(0, 10))); }\nfunction toIsoDate(value) {\n  if (value === null || value === undefined || value === '') return null;\n  const s = String(value).trim();\n  if (isIsoDate(s)) return s.slice(0, 10);\n  const m = s.match(/^(\\d{1,2})[\\/.-](\\d{1,2})[\\/.-](\\d{4})$/); // DD/MM/YYYY (Egyptian convention)\n  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;\n  return null;\n}\nfunction addDays(iso, n) {\n  const d = new Date(iso.slice(0, 10) + 'T00:00:00Z');\n  d.setUTCDate(d.getUTCDate() + n);\n  return d.toISOString().slice(0, 10);\n}\nfunction addYears(iso, n) {\n  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);\n  const out = new Date(Date.UTC(y + n, m - 1, d));\n  if (out.getUTCMonth() !== m - 1) out.setUTCDate(0); // 29 Feb -> 28 Feb\n  return out.toISOString().slice(0, 10);\n}\nfunction daysBetween(fromIso, toIso) {\n  return Math.round((Date.parse(toIso.slice(0, 10) + 'T00:00:00Z') - Date.parse(fromIso.slice(0, 10) + 'T00:00:00Z')) / 86400000);\n}\n\nfunction toNumber(value) {\n  if (value === null || value === undefined || value === '') return null;\n  if (typeof value === 'number') return Number.isFinite(value) ? value : null;\n  const n = Number(String(value).replace(/[,\\s%]/g, ''));\n  return Number.isFinite(n) ? n : null;\n}\nfunction round2(n) { return Math.round((n + Number.EPSILON) * 100) / 100; }\n// Accepts 12.5, \"12.5%\", 0.125 -> returns a fraction (0.125) as Notion \"percent\" expects.\n// Values >= 1 are read as percentages (a 100% brokerage rate is never realistic; \"1\" means 1%).\nfunction toRate(value) {\n  const n = toNumber(value);\n  if (n === null || n <= 0) return null;\n  return n >= 1 ? Math.round(n * 10000) / 1000000 : n;\n}\n\n// ---- Notion property builders ----\nconst N = {\n  title: (s) => ({ title: [{ type: 'text', text: { content: String(s ?? '').slice(0, 2000) } }] }),\n  text: (s) => ({ rich_text: s ? [{ type: 'text', text: { content: String(s).slice(0, 2000) } }] : [] }),\n  number: (n) => ({ number: n === null || n === undefined || Number.isNaN(n) ? null : n }),\n  date: (d) => ({ date: d ? { start: d } : null }),\n  select: (s) => ({ select: s ? { name: String(s).replace(/,/g, ' ').slice(0, 100) } : null }),\n  email: (s) => ({ email: s || null }),\n  phone: (s) => ({ phone_number: s || null }),\n  relation: (ids) => ({ relation: (ids || []).filter(Boolean).map((id) => ({ id })) }),\n};\n\n// ---- Notion property readers (for query results) ----\nfunction readProp(page, name) {\n  const p = page && page.properties && page.properties[name];\n  if (!p) return null;\n  switch (p.type) {\n    case 'title': case 'rich_text':\n      return (p[p.type] || []).map((t) => t.plain_text ?? (t.text && t.text.content) ?? '').join('') || null;\n    case 'number': return p.number;\n    case 'select': return p.select ? p.select.name : null;\n    case 'date': return p.date ? p.date.start : null;\n    case 'relation': return (p.relation || []).map((r) => r.id);\n    case 'email': return p.email;\n    case 'phone_number': return p.phone_number;\n    case 'checkbox': return p.checkbox;\n    default: return null;\n  }\n}\n\n// Flatten one or many Notion query responses (HTTP node with pagination emits one item per page).\nfunction notionResults(items) {\n  const out = [];\n  for (const it of items || []) {\n    const j = it && it.json ? it.json : it;\n    if (j && Array.isArray(j.results)) out.push(...j.results);\n    else if (j && j.body && Array.isArray(j.body.results)) out.push(...j.body.results);\n  }\n  return out;\n}\n\nfunction getConfig() {\n  return $('Config').first().json.config;\n}\n// ---- end shared helpers ----\n\n// ---- node: won_summary.js ----\nconst d = $('Normalize Deal').first().json;\nconst created = {\n  client: !$('Resolve Client').first().json.exists,\n  policy: !$('Resolve Policy').first().json.exists,\n  commission: !$('Resolve Commission').first().json.exists,\n};\nreturn [{ json: {\n  dealId: d.dealId,\n  clientId: $('Client Ref').first().json.clientId,\n  policyId: $('Policy Ref').first().json.policyId,\n  commissionId: $input.first().json.id,\n  created,\n  commissionAmount: d.commission.amount,\n  currency: d.policy.currency,\n  warnings: d.warnings,\n} }];\n"
+        },
+        "id": "e0443f98-2de2-517e-84de-346d3f755402",
+        "name": "Summary",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          4400,
+          0
+        ]
+      }
+    ],
+    "connections": {
+      "Pipedrive Deal Webhook": {
+        "main": [
+          [
+            {
+              "node": "Config",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Config": {
+        "main": [
+          [
+            {
+              "node": "Detect Won Deal",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Detect Won Deal": {
+        "main": [
+          [
+            {
+              "node": "Get Deal",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Get Deal": {
+        "main": [
+          [
+            {
+              "node": "Get Deal Fields",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Get Deal Fields": {
+        "main": [
+          [
+            {
+              "node": "Normalize Deal",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Normalize Deal": {
+        "main": [
+          [
+            {
+              "node": "Find Client",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Find Client": {
+        "main": [
+          [
+            {
+              "node": "Resolve Client",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Resolve Client": {
+        "main": [
+          [
+            {
+              "node": "Client Exists?",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Client Exists?": {
+        "main": [
+          [
+            {
+              "node": "Client Ref",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Create Client",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Create Client": {
+        "main": [
+          [
+            {
+              "node": "Client Ref",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Client Ref": {
+        "main": [
+          [
+            {
+              "node": "Find Policy",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Find Policy": {
+        "main": [
+          [
+            {
+              "node": "Resolve Policy",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Resolve Policy": {
+        "main": [
+          [
+            {
+              "node": "Policy Exists?",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Policy Exists?": {
+        "main": [
+          [
+            {
+              "node": "Policy Ref",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Create Policy",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Create Policy": {
+        "main": [
+          [
+            {
+              "node": "Policy Ref",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Policy Ref": {
+        "main": [
+          [
+            {
+              "node": "Find Commission",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Find Commission": {
+        "main": [
+          [
+            {
+              "node": "Resolve Commission",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Resolve Commission": {
+        "main": [
+          [
+            {
+              "node": "Commission Exists?",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Commission Exists?": {
+        "main": [
+          [
+            {
+              "node": "Summary",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Create Commission",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Create Commission": {
+        "main": [
+          [
+            {
+              "node": "Summary",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      }
+    },
+    "settings": {
+      "executionOrder": "v1",
+      "timezone": "Africa/Cairo",
+      "saveDataErrorExecution": "all",
+      "saveDataSuccessExecution": "all",
+      "saveManualExecutions": true,
+      "callerPolicy": "workflowsFromSameOwner"
+    },
+    "pinData": {},
+    "meta": {
+      "templateCredsSetupCompleted": false,
+      "description": "When a Pipedrive deal changes to Won, create (or reuse) the Notion client, policy and expected commission. Safe to re-run: every record is looked up by Pipedrive ID before it is created."
+    },
+    "tags": []
+  },
+  {
+    "id": "BrkRenewals60Day",
+    "name": "Broker CRM – Renewals 60 Days Before Expiry",
+    "active": false,
+    "nodes": [
+      {
+        "parameters": {
+          "rule": {
+            "interval": [
+              {
+                "field": "days",
+                "triggerAtHour": 8,
+                "triggerAtMinute": 15
+              }
+            ]
+          }
+        },
+        "id": "6fd50542-3bc0-5d41-9061-32e482ff3800",
+        "name": "Daily 08:15",
+        "type": "n8n-nodes-base.scheduleTrigger",
+        "typeVersion": 1.2,
+        "position": [
+          0,
+          0
+        ]
+      },
+      {
+        "parameters": {
+          "jsCode": "// ---- shared helpers (prepended to every Code node by n8n/build_workflows.py) ----\nconst LINES_OF_BUSINESS = [\n  'Property All Risks', 'Business Interruption', 'Engineering', 'Liability',\n  'Product Liability', 'Environmental Liability', 'Cyber', 'D&O',\n  'Professional Indemnity', 'Marine', 'Political Violence', 'Event Cancellation',\n  'Trade Credit', 'Other',\n];\nconst LOB_ALIASES = {\n  'par': 'Property All Risks', 'property': 'Property All Risks', 'fire': 'Property All Risks',\n  'bi': 'Business Interruption', 'loss of profits': 'Business Interruption',\n  'car': 'Engineering', 'ear': 'Engineering', 'machinery breakdown': 'Engineering',\n  'contractors all risks': 'Engineering', 'erection all risks': 'Engineering',\n  'gl': 'Liability', 'public liability': 'Liability', 'third party liability': 'Liability',\n  'general liability': 'Liability', 'tpl': 'Liability',\n  'cyber & ransomware': 'Cyber', 'cyber and ransomware': 'Cyber', 'ransomware': 'Cyber',\n  'do': 'D&O', 'd and o': 'D&O', 'directors and officers': 'D&O', 'directors & officers': 'D&O',\n  'pi': 'Professional Indemnity', 'e&o': 'Professional Indemnity', 'errors and omissions': 'Professional Indemnity',\n  'cargo': 'Marine', 'marine cargo': 'Marine', 'marine hull': 'Marine',\n  'pv': 'Political Violence', 'terrorism': 'Political Violence', 'srcc': 'Political Violence',\n  'credit': 'Trade Credit', 'product': 'Product Liability', 'products liability': 'Product Liability',\n  'environmental': 'Environmental Liability', 'pollution': 'Environmental Liability',\n};\n\nfunction normalizeLob(value) {\n  if (value === null || value === undefined) return 'Other';\n  const raw = String(value).trim();\n  if (!raw) return 'Other';\n  const lower = raw.toLowerCase();\n  const exact = LINES_OF_BUSINESS.find((l) => l.toLowerCase() === lower);\n  if (exact) return exact;\n  if (LOB_ALIASES[lower]) return LOB_ALIASES[lower];\n  const partial = LINES_OF_BUSINESS.find((l) => l !== 'Other' && lower.includes(l.toLowerCase()));\n  return partial || 'Other';\n}\n\n// Dates are plain 'YYYY-MM-DD' strings handled in UTC to avoid DST drift.\nfunction todayIn(timeZone, override) {\n  if (override) return String(override).slice(0, 10);\n  const parts = new Intl.DateTimeFormat('en-CA', {\n    timeZone: timeZone || 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',\n  }).format(new Date());\n  return parts; // en-CA formats as YYYY-MM-DD\n}\nfunction isIsoDate(s) { return typeof s === 'string' && /^\\d{4}-\\d{2}-\\d{2}/.test(s) && !isNaN(Date.parse(s.slice(0, 10))); }\nfunction toIsoDate(value) {\n  if (value === null || value === undefined || value === '') return null;\n  const s = String(value).trim();\n  if (isIsoDate(s)) return s.slice(0, 10);\n  const m = s.match(/^(\\d{1,2})[\\/.-](\\d{1,2})[\\/.-](\\d{4})$/); // DD/MM/YYYY (Egyptian convention)\n  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;\n  return null;\n}\nfunction addDays(iso, n) {\n  const d = new Date(iso.slice(0, 10) + 'T00:00:00Z');\n  d.setUTCDate(d.getUTCDate() + n);\n  return d.toISOString().slice(0, 10);\n}\nfunction addYears(iso, n) {\n  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);\n  const out = new Date(Date.UTC(y + n, m - 1, d));\n  if (out.getUTCMonth() !== m - 1) out.setUTCDate(0); // 29 Feb -> 28 Feb\n  return out.toISOString().slice(0, 10);\n}\nfunction daysBetween(fromIso, toIso) {\n  return Math.round((Date.parse(toIso.slice(0, 10) + 'T00:00:00Z') - Date.parse(fromIso.slice(0, 10) + 'T00:00:00Z')) / 86400000);\n}\n\nfunction toNumber(value) {\n  if (value === null || value === undefined || value === '') return null;\n  if (typeof value === 'number') return Number.isFinite(value) ? value : null;\n  const n = Number(String(value).replace(/[,\\s%]/g, ''));\n  return Number.isFinite(n) ? n : null;\n}\nfunction round2(n) { return Math.round((n + Number.EPSILON) * 100) / 100; }\n// Accepts 12.5, \"12.5%\", 0.125 -> returns a fraction (0.125) as Notion \"percent\" expects.\n// Values >= 1 are read as percentages (a 100% brokerage rate is never realistic; \"1\" means 1%).\nfunction toRate(value) {\n  const n = toNumber(value);\n  if (n === null || n <= 0) return null;\n  return n >= 1 ? Math.round(n * 10000) / 1000000 : n;\n}\n\n// ---- Notion property builders ----\nconst N = {\n  title: (s) => ({ title: [{ type: 'text', text: { content: String(s ?? '').slice(0, 2000) } }] }),\n  text: (s) => ({ rich_text: s ? [{ type: 'text', text: { content: String(s).slice(0, 2000) } }] : [] }),\n  number: (n) => ({ number: n === null || n === undefined || Number.isNaN(n) ? null : n }),\n  date: (d) => ({ date: d ? { start: d } : null }),\n  select: (s) => ({ select: s ? { name: String(s).replace(/,/g, ' ').slice(0, 100) } : null }),\n  email: (s) => ({ email: s || null }),\n  phone: (s) => ({ phone_number: s || null }),\n  relation: (ids) => ({ relation: (ids || []).filter(Boolean).map((id) => ({ id })) }),\n};\n\n// ---- Notion property readers (for query results) ----\nfunction readProp(page, name) {\n  const p = page && page.properties && page.properties[name];\n  if (!p) return null;\n  switch (p.type) {\n    case 'title': case 'rich_text':\n      return (p[p.type] || []).map((t) => t.plain_text ?? (t.text && t.text.content) ?? '').join('') || null;\n    case 'number': return p.number;\n    case 'select': return p.select ? p.select.name : null;\n    case 'date': return p.date ? p.date.start : null;\n    case 'relation': return (p.relation || []).map((r) => r.id);\n    case 'email': return p.email;\n    case 'phone_number': return p.phone_number;\n    case 'checkbox': return p.checkbox;\n    default: return null;\n  }\n}\n\n// Flatten one or many Notion query responses (HTTP node with pagination emits one item per page).\nfunction notionResults(items) {\n  const out = [];\n  for (const it of items || []) {\n    const j = it && it.json ? it.json : it;\n    if (j && Array.isArray(j.results)) out.push(...j.results);\n    else if (j && j.body && Array.isArray(j.body.results)) out.push(...j.body.results);\n  }\n  return out;\n}\n\nfunction getConfig() {\n  return $('Config').first().json.config;\n}\n// ---- end shared helpers ----\n\n// ---- node: config.js ----\n// Config: the only node holding environment-specific values.\n// The double-underscore placeholders are filled by scripts/render_workflows.py from notion/notion_ids.json and .env.\nconst CONFIG = {\n  notion: {\n    version: '2022-06-28',\n    clientsDb: '__NOTION_DB_CLIENTS__',\n    policiesDb: '__NOTION_DB_POLICIES__',\n    commissionsDb: '__NOTION_DB_COMMISSIONS__',\n    renewalsDb: '__NOTION_DB_RENEWALS__',\n    reportsParentPageId: '__NOTION_REPORTS_PAGE_ID__',\n  },\n  pipedrive: {\n    // Deal custom fields, by field NAME as shown in Pipedrive or by the 40-char field key.\n    fields: {\n      policyNumber: '__PD_FIELD_POLICY_NUMBER__',\n      lineOfBusiness: '__PD_FIELD_LINE_OF_BUSINESS__',\n      insurer: '__PD_FIELD_INSURER__',\n      startDate: '__PD_FIELD_START_DATE__',\n      endDate: '__PD_FIELD_END_DATE__',\n      sumInsured: '__PD_FIELD_SUM_INSURED__',\n      commissionRate: '__PD_FIELD_COMMISSION_RATE__',\n    },\n    renewalPipelineId: '__PIPEDRIVE_RENEWAL_PIPELINE_ID__',\n    renewalStageId: '__PIPEDRIVE_RENEWAL_STAGE_ID__',\n  },\n  business: {\n    timezone: 'Africa/Cairo',\n    defaultCurrency: 'EGP',\n    defaultCommissionRate: Number('__DEFAULT_COMMISSION_RATE__'),\n    commissionDueDays: 45,\n    renewalWindowDays: 60,\n    renewalUrgentDays: 30,\n  },\n  eos: {\n    periodDays: 7,\n    goals: { newPolicies: 2, renewalsNotStartedUrgent: 0, overdueCommissions: 0, retentionRate: 0.85 },\n  },\n  // Leave null in production. Tests set a fixed date here.\n  today: null,\n};\n\n// Fail loudly if the workflow was imported without running render_workflows.py.\nconst unrendered = [\n  CONFIG.notion.clientsDb, CONFIG.notion.policiesDb, CONFIG.notion.commissionsDb, CONFIG.notion.renewalsDb,\n].filter((v) => !v || v.startsWith('__'));\nif (unrendered.length) {\n  throw new Error('Notion database IDs are not set. Run: python3 scripts/render_workflows.py and import n8n/dist/n8n_workflows.rendered.json');\n}\nconst DEFAULT_FIELD_NAMES = {\n  policyNumber: 'Policy Number', lineOfBusiness: 'Line of Business', insurer: 'Insurer',\n  startDate: 'Policy Start Date', endDate: 'Policy End Date', sumInsured: 'Sum Insured',\n  commissionRate: 'Commission Rate',\n};\nfor (const [k, v] of Object.entries(CONFIG.pipedrive.fields)) {\n  if (!v || v.startsWith('__')) CONFIG.pipedrive.fields[k] = DEFAULT_FIELD_NAMES[k];\n}\nfor (const k of ['renewalPipelineId', 'renewalStageId']) {\n  const v = CONFIG.pipedrive[k];\n  CONFIG.pipedrive[k] = v && !String(v).startsWith('__') && Number(v) ? Number(v) : null;\n}\nif (!CONFIG.notion.reportsParentPageId || CONFIG.notion.reportsParentPageId.startsWith('__')) {\n  CONFIG.notion.reportsParentPageId = null;\n}\nif (!Number.isFinite(CONFIG.business.defaultCommissionRate) || CONFIG.business.defaultCommissionRate <= 0) {\n  CONFIG.business.defaultCommissionRate = 0.1;\n}\nCONFIG.today = todayIn(CONFIG.business.timezone, CONFIG.today);\n\nreturn $input.all().map((item) => ({ json: { ...item.json, config: CONFIG } }));\n"
+        },
+        "id": "7f491cd2-7d57-5d2f-8165-5b81f74b80b6",
+        "name": "Config",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          220,
+          0
+        ]
+      },
+      {
+        "parameters": {
+          "jsCode": "// ---- shared helpers (prepended to every Code node by n8n/build_workflows.py) ----\nconst LINES_OF_BUSINESS = [\n  'Property All Risks', 'Business Interruption', 'Engineering', 'Liability',\n  'Product Liability', 'Environmental Liability', 'Cyber', 'D&O',\n  'Professional Indemnity', 'Marine', 'Political Violence', 'Event Cancellation',\n  'Trade Credit', 'Other',\n];\nconst LOB_ALIASES = {\n  'par': 'Property All Risks', 'property': 'Property All Risks', 'fire': 'Property All Risks',\n  'bi': 'Business Interruption', 'loss of profits': 'Business Interruption',\n  'car': 'Engineering', 'ear': 'Engineering', 'machinery breakdown': 'Engineering',\n  'contractors all risks': 'Engineering', 'erection all risks': 'Engineering',\n  'gl': 'Liability', 'public liability': 'Liability', 'third party liability': 'Liability',\n  'general liability': 'Liability', 'tpl': 'Liability',\n  'cyber & ransomware': 'Cyber', 'cyber and ransomware': 'Cyber', 'ransomware': 'Cyber',\n  'do': 'D&O', 'd and o': 'D&O', 'directors and officers': 'D&O', 'directors & officers': 'D&O',\n  'pi': 'Professional Indemnity', 'e&o': 'Professional Indemnity', 'errors and omissions': 'Professional Indemnity',\n  'cargo': 'Marine', 'marine cargo': 'Marine', 'marine hull': 'Marine',\n  'pv': 'Political Violence', 'terrorism': 'Political Violence', 'srcc': 'Political Violence',\n  'credit': 'Trade Credit', 'product': 'Product Liability', 'products liability': 'Product Liability',\n  'environmental': 'Environmental Liability', 'pollution': 'Environmental Liability',\n};\n\nfunction normalizeLob(value) {\n  if (value === null || value === undefined) return 'Other';\n  const raw = String(value).trim();\n  if (!raw) return 'Other';\n  const lower = raw.toLowerCase();\n  const exact = LINES_OF_BUSINESS.find((l) => l.toLowerCase() === lower);\n  if (exact) return exact;\n  if (LOB_ALIASES[lower]) return LOB_ALIASES[lower];\n  const partial = LINES_OF_BUSINESS.find((l) => l !== 'Other' && lower.includes(l.toLowerCase()));\n  return partial || 'Other';\n}\n\n// Dates are plain 'YYYY-MM-DD' strings handled in UTC to avoid DST drift.\nfunction todayIn(timeZone, override) {\n  if (override) return String(override).slice(0, 10);\n  const parts = new Intl.DateTimeFormat('en-CA', {\n    timeZone: timeZone || 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',\n  }).format(new Date());\n  return parts; // en-CA formats as YYYY-MM-DD\n}\nfunction isIsoDate(s) { return typeof s === 'string' && /^\\d{4}-\\d{2}-\\d{2}/.test(s) && !isNaN(Date.parse(s.slice(0, 10))); }\nfunction toIsoDate(value) {\n  if (value === null || value === undefined || value === '') return null;\n  const s = String(value).trim();\n  if (isIsoDate(s)) return s.slice(0, 10);\n  const m = s.match(/^(\\d{1,2})[\\/.-](\\d{1,2})[\\/.-](\\d{4})$/); // DD/MM/YYYY (Egyptian convention)\n  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;\n  return null;\n}\nfunction addDays(iso, n) {\n  const d = new Date(iso.slice(0, 10) + 'T00:00:00Z');\n  d.setUTCDate(d.getUTCDate() + n);\n  return d.toISOString().slice(0, 10);\n}\nfunction addYears(iso, n) {\n  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);\n  const out = new Date(Date.UTC(y + n, m - 1, d));\n  if (out.getUTCMonth() !== m - 1) out.setUTCDate(0); // 29 Feb -> 28 Feb\n  return out.toISOString().slice(0, 10);\n}\nfunction daysBetween(fromIso, toIso) {\n  return Math.round((Date.parse(toIso.slice(0, 10) + 'T00:00:00Z') - Date.parse(fromIso.slice(0, 10) + 'T00:00:00Z')) / 86400000);\n}\n\nfunction toNumber(value) {\n  if (value === null || value === undefined || value === '') return null;\n  if (typeof value === 'number') return Number.isFinite(value) ? value : null;\n  const n = Number(String(value).replace(/[,\\s%]/g, ''));\n  return Number.isFinite(n) ? n : null;\n}\nfunction round2(n) { return Math.round((n + Number.EPSILON) * 100) / 100; }\n// Accepts 12.5, \"12.5%\", 0.125 -> returns a fraction (0.125) as Notion \"percent\" expects.\n// Values >= 1 are read as percentages (a 100% brokerage rate is never realistic; \"1\" means 1%).\nfunction toRate(value) {\n  const n = toNumber(value);\n  if (n === null || n <= 0) return null;\n  return n >= 1 ? Math.round(n * 10000) / 1000000 : n;\n}\n\n// ---- Notion property builders ----\nconst N = {\n  title: (s) => ({ title: [{ type: 'text', text: { content: String(s ?? '').slice(0, 2000) } }] }),\n  text: (s) => ({ rich_text: s ? [{ type: 'text', text: { content: String(s).slice(0, 2000) } }] : [] }),\n  number: (n) => ({ number: n === null || n === undefined || Number.isNaN(n) ? null : n }),\n  date: (d) => ({ date: d ? { start: d } : null }),\n  select: (s) => ({ select: s ? { name: String(s).replace(/,/g, ' ').slice(0, 100) } : null }),\n  email: (s) => ({ email: s || null }),\n  phone: (s) => ({ phone_number: s || null }),\n  relation: (ids) => ({ relation: (ids || []).filter(Boolean).map((id) => ({ id })) }),\n};\n\n// ---- Notion property readers (for query results) ----\nfunction readProp(page, name) {\n  const p = page && page.properties && page.properties[name];\n  if (!p) return null;\n  switch (p.type) {\n    case 'title': case 'rich_text':\n      return (p[p.type] || []).map((t) => t.plain_text ?? (t.text && t.text.content) ?? '').join('') || null;\n    case 'number': return p.number;\n    case 'select': return p.select ? p.select.name : null;\n    case 'date': return p.date ? p.date.start : null;\n    case 'relation': return (p.relation || []).map((r) => r.id);\n    case 'email': return p.email;\n    case 'phone_number': return p.phone_number;\n    case 'checkbox': return p.checkbox;\n    default: return null;\n  }\n}\n\n// Flatten one or many Notion query responses (HTTP node with pagination emits one item per page).\nfunction notionResults(items) {\n  const out = [];\n  for (const it of items || []) {\n    const j = it && it.json ? it.json : it;\n    if (j && Array.isArray(j.results)) out.push(...j.results);\n    else if (j && j.body && Array.isArray(j.body.results)) out.push(...j.body.results);\n  }\n  return out;\n}\n\nfunction getConfig() {\n  return $('Config').first().json.config;\n}\n// ---- end shared helpers ----\n\n// ---- node: renew_query.js ----\n// Active policies expiring within the renewal window whose renewal has not started.\nconst cfg = getConfig();\nconst today = cfg.today;\nconst horizon = addDays(today, cfg.business.renewalWindowDays);\nreturn [{ json: { today, horizon, query: {\n  filter: { and: [\n    { property: 'Status', select: { equals: 'Active' } },\n    { property: 'End Date', date: { on_or_after: today } },\n    { property: 'End Date', date: { on_or_before: horizon } },\n    { or: [\n      { property: 'Renewal Status', select: { equals: 'Not Started' } },\n      { property: 'Renewal Status', select: { is_empty: true } },\n    ] },\n  ] },\n  sorts: [{ property: 'End Date', direction: 'ascending' }],\n  page_size: 100,\n} } }];\n"
+        },
+        "id": "5e405857-07d6-5766-8c39-d07eec4f5015",
+        "name": "Build Renewal Query",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          440,
+          0
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "=https://api.notion.com/v1/databases/{{ $('Config').first().json.config.notion.policiesDb }}/query",
+          "authentication": "predefinedCredentialType",
+          "nodeCredentialType": "notionApi",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Notion-Version",
+                "value": "2022-06-28"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify($json.query) }}",
+          "options": {
+            "pagination": {
+              "pagination": {
+                "paginationMode": "updateAParameterInEachRequest",
+                "parameters": {
+                  "parameters": [
+                    {
+                      "type": "body",
+                      "name": "start_cursor",
+                      "value": "={{ $response.body.next_cursor }}"
+                    }
+                  ]
+                },
+                "paginationCompleteWhen": "other",
+                "completeExpression": "={{ !$response.body.has_more }}",
+                "limitPagesFetched": true,
+                "maxRequests": 50,
+                "requestInterval": 350
+              }
+            }
+          }
+        },
+        "id": "851dfbcb-defe-5cb8-8146-2ad42c7c2e3f",
+        "name": "Query Expiring Policies",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          660,
+          0
+        ],
+        "credentials": {
+          "notionApi": {
+            "id": "__N8N_CRED_NOTION_ID__",
+            "name": "Notion – Broker CRM"
+          }
+        },
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 2000
+      },
+      {
+        "parameters": {
+          "jsCode": "// ---- shared helpers (prepended to every Code node by n8n/build_workflows.py) ----\nconst LINES_OF_BUSINESS = [\n  'Property All Risks', 'Business Interruption', 'Engineering', 'Liability',\n  'Product Liability', 'Environmental Liability', 'Cyber', 'D&O',\n  'Professional Indemnity', 'Marine', 'Political Violence', 'Event Cancellation',\n  'Trade Credit', 'Other',\n];\nconst LOB_ALIASES = {\n  'par': 'Property All Risks', 'property': 'Property All Risks', 'fire': 'Property All Risks',\n  'bi': 'Business Interruption', 'loss of profits': 'Business Interruption',\n  'car': 'Engineering', 'ear': 'Engineering', 'machinery breakdown': 'Engineering',\n  'contractors all risks': 'Engineering', 'erection all risks': 'Engineering',\n  'gl': 'Liability', 'public liability': 'Liability', 'third party liability': 'Liability',\n  'general liability': 'Liability', 'tpl': 'Liability',\n  'cyber & ransomware': 'Cyber', 'cyber and ransomware': 'Cyber', 'ransomware': 'Cyber',\n  'do': 'D&O', 'd and o': 'D&O', 'directors and officers': 'D&O', 'directors & officers': 'D&O',\n  'pi': 'Professional Indemnity', 'e&o': 'Professional Indemnity', 'errors and omissions': 'Professional Indemnity',\n  'cargo': 'Marine', 'marine cargo': 'Marine', 'marine hull': 'Marine',\n  'pv': 'Political Violence', 'terrorism': 'Political Violence', 'srcc': 'Political Violence',\n  'credit': 'Trade Credit', 'product': 'Product Liability', 'products liability': 'Product Liability',\n  'environmental': 'Environmental Liability', 'pollution': 'Environmental Liability',\n};\n\nfunction normalizeLob(value) {\n  if (value === null || value === undefined) return 'Other';\n  const raw = String(value).trim();\n  if (!raw) return 'Other';\n  const lower = raw.toLowerCase();\n  const exact = LINES_OF_BUSINESS.find((l) => l.toLowerCase() === lower);\n  if (exact) return exact;\n  if (LOB_ALIASES[lower]) return LOB_ALIASES[lower];\n  const partial = LINES_OF_BUSINESS.find((l) => l !== 'Other' && lower.includes(l.toLowerCase()));\n  return partial || 'Other';\n}\n\n// Dates are plain 'YYYY-MM-DD' strings handled in UTC to avoid DST drift.\nfunction todayIn(timeZone, override) {\n  if (override) return String(override).slice(0, 10);\n  const parts = new Intl.DateTimeFormat('en-CA', {\n    timeZone: timeZone || 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',\n  }).format(new Date());\n  return parts; // en-CA formats as YYYY-MM-DD\n}\nfunction isIsoDate(s) { return typeof s === 'string' && /^\\d{4}-\\d{2}-\\d{2}/.test(s) && !isNaN(Date.parse(s.slice(0, 10))); }\nfunction toIsoDate(value) {\n  if (value === null || value === undefined || value === '') return null;\n  const s = String(value).trim();\n  if (isIsoDate(s)) return s.slice(0, 10);\n  const m = s.match(/^(\\d{1,2})[\\/.-](\\d{1,2})[\\/.-](\\d{4})$/); // DD/MM/YYYY (Egyptian convention)\n  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;\n  return null;\n}\nfunction addDays(iso, n) {\n  const d = new Date(iso.slice(0, 10) + 'T00:00:00Z');\n  d.setUTCDate(d.getUTCDate() + n);\n  return d.toISOString().slice(0, 10);\n}\nfunction addYears(iso, n) {\n  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);\n  const out = new Date(Date.UTC(y + n, m - 1, d));\n  if (out.getUTCMonth() !== m - 1) out.setUTCDate(0); // 29 Feb -> 28 Feb\n  return out.toISOString().slice(0, 10);\n}\nfunction daysBetween(fromIso, toIso) {\n  return Math.round((Date.parse(toIso.slice(0, 10) + 'T00:00:00Z') - Date.parse(fromIso.slice(0, 10) + 'T00:00:00Z')) / 86400000);\n}\n\nfunction toNumber(value) {\n  if (value === null || value === undefined || value === '') return null;\n  if (typeof value === 'number') return Number.isFinite(value) ? value : null;\n  const n = Number(String(value).replace(/[,\\s%]/g, ''));\n  return Number.isFinite(n) ? n : null;\n}\nfunction round2(n) { return Math.round((n + Number.EPSILON) * 100) / 100; }\n// Accepts 12.5, \"12.5%\", 0.125 -> returns a fraction (0.125) as Notion \"percent\" expects.\n// Values >= 1 are read as percentages (a 100% brokerage rate is never realistic; \"1\" means 1%).\nfunction toRate(value) {\n  const n = toNumber(value);\n  if (n === null || n <= 0) return null;\n  return n >= 1 ? Math.round(n * 10000) / 1000000 : n;\n}\n\n// ---- Notion property builders ----\nconst N = {\n  title: (s) => ({ title: [{ type: 'text', text: { content: String(s ?? '').slice(0, 2000) } }] }),\n  text: (s) => ({ rich_text: s ? [{ type: 'text', text: { content: String(s).slice(0, 2000) } }] : [] }),\n  number: (n) => ({ number: n === null || n === undefined || Number.isNaN(n) ? null : n }),\n  date: (d) => ({ date: d ? { start: d } : null }),\n  select: (s) => ({ select: s ? { name: String(s).replace(/,/g, ' ').slice(0, 100) } : null }),\n  email: (s) => ({ email: s || null }),\n  phone: (s) => ({ phone_number: s || null }),\n  relation: (ids) => ({ relation: (ids || []).filter(Boolean).map((id) => ({ id })) }),\n};\n\n// ---- Notion property readers (for query results) ----\nfunction readProp(page, name) {\n  const p = page && page.properties && page.properties[name];\n  if (!p) return null;\n  switch (p.type) {\n    case 'title': case 'rich_text':\n      return (p[p.type] || []).map((t) => t.plain_text ?? (t.text && t.text.content) ?? '').join('') || null;\n    case 'number': return p.number;\n    case 'select': return p.select ? p.select.name : null;\n    case 'date': return p.date ? p.date.start : null;\n    case 'relation': return (p.relation || []).map((r) => r.id);\n    case 'email': return p.email;\n    case 'phone_number': return p.phone_number;\n    case 'checkbox': return p.checkbox;\n    default: return null;\n  }\n}\n\n// Flatten one or many Notion query responses (HTTP node with pagination emits one item per page).\nfunction notionResults(items) {\n  const out = [];\n  for (const it of items || []) {\n    const j = it && it.json ? it.json : it;\n    if (j && Array.isArray(j.results)) out.push(...j.results);\n    else if (j && j.body && Array.isArray(j.body.results)) out.push(...j.body.results);\n  }\n  return out;\n}\n\nfunction getConfig() {\n  return $('Config').first().json.config;\n}\n// ---- end shared helpers ----\n\n// ---- node: renew_plan.js ----\n// One item per policy needing a renewal. The Renewal Key (policy page id + expiry date)\n// makes the run idempotent: the same policy term can only ever get one renewal record.\nconst cfg = getConfig();\nconst today = cfg.today;\nconst windowDays = cfg.business.renewalWindowDays;\nconst seen = new Set();\nconst out = [];\nfor (const page of notionResults($input.all())) {\n  const endDate = readProp(page, 'End Date');\n  if (!endDate) continue;\n  const days = daysBetween(today, endDate);\n  const status = readProp(page, 'Status');\n  const renewalStatus = readProp(page, 'Renewal Status');\n  // Re-check the filter locally (defence in depth against a mis-edited Notion query).\n  if (status !== 'Active' || days < 0 || days > windowDays) continue;\n  if (renewalStatus && renewalStatus !== 'Not Started') continue;\n  const key = `${page.id}:${endDate.slice(0, 10)}`;\n  if (seen.has(key)) continue;\n  seen.add(key);\n  out.push({ json: {\n    key,\n    policyId: page.id,\n    policyName: readProp(page, 'Policy Name') || 'Policy',\n    policyNumber: readProp(page, 'Policy Number'),\n    clientIds: readProp(page, 'Client') || [],\n    lineOfBusiness: readProp(page, 'Line of Business'),\n    endDate: endDate.slice(0, 10),\n    daysToExpiry: days,\n    premium: readProp(page, 'Gross Premium'),\n    currency: readProp(page, 'Currency') || cfg.business.defaultCurrency,\n    pipedriveOrgId: readProp(page, 'Pipedrive Org ID'),\n    findBody: { filter: { property: 'Renewal Key', rich_text: { equals: key } }, page_size: 1 },\n  } });\n}\nreturn out;\n"
+        },
+        "id": "512b765a-2671-5025-b9a2-979ba5b06185",
+        "name": "Plan Renewals",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          880,
+          0
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "=https://api.notion.com/v1/databases/{{ $('Config').first().json.config.notion.renewalsDb }}/query",
+          "authentication": "predefinedCredentialType",
+          "nodeCredentialType": "notionApi",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Notion-Version",
+                "value": "2022-06-28"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify($json.findBody) }}",
+          "options": {
+            "batching": {
+              "batch": {
+                "batchSize": 1,
+                "batchInterval": 350
+              }
+            }
+          }
+        },
+        "id": "9f9bcfac-6ae6-5688-b059-44faf00b62ef",
+        "name": "Find Renewal",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          1100,
+          0
+        ],
+        "credentials": {
+          "notionApi": {
+            "id": "__N8N_CRED_NOTION_ID__",
+            "name": "Notion – Broker CRM"
+          }
+        },
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 2000
+      },
+      {
+        "parameters": {
+          "jsCode": "// ---- shared helpers (prepended to every Code node by n8n/build_workflows.py) ----\nconst LINES_OF_BUSINESS = [\n  'Property All Risks', 'Business Interruption', 'Engineering', 'Liability',\n  'Product Liability', 'Environmental Liability', 'Cyber', 'D&O',\n  'Professional Indemnity', 'Marine', 'Political Violence', 'Event Cancellation',\n  'Trade Credit', 'Other',\n];\nconst LOB_ALIASES = {\n  'par': 'Property All Risks', 'property': 'Property All Risks', 'fire': 'Property All Risks',\n  'bi': 'Business Interruption', 'loss of profits': 'Business Interruption',\n  'car': 'Engineering', 'ear': 'Engineering', 'machinery breakdown': 'Engineering',\n  'contractors all risks': 'Engineering', 'erection all risks': 'Engineering',\n  'gl': 'Liability', 'public liability': 'Liability', 'third party liability': 'Liability',\n  'general liability': 'Liability', 'tpl': 'Liability',\n  'cyber & ransomware': 'Cyber', 'cyber and ransomware': 'Cyber', 'ransomware': 'Cyber',\n  'do': 'D&O', 'd and o': 'D&O', 'directors and officers': 'D&O', 'directors & officers': 'D&O',\n  'pi': 'Professional Indemnity', 'e&o': 'Professional Indemnity', 'errors and omissions': 'Professional Indemnity',\n  'cargo': 'Marine', 'marine cargo': 'Marine', 'marine hull': 'Marine',\n  'pv': 'Political Violence', 'terrorism': 'Political Violence', 'srcc': 'Political Violence',\n  'credit': 'Trade Credit', 'product': 'Product Liability', 'products liability': 'Product Liability',\n  'environmental': 'Environmental Liability', 'pollution': 'Environmental Liability',\n};\n\nfunction normalizeLob(value) {\n  if (value === null || value === undefined) return 'Other';\n  const raw = String(value).trim();\n  if (!raw) return 'Other';\n  const lower = raw.toLowerCase();\n  const exact = LINES_OF_BUSINESS.find((l) => l.toLowerCase() === lower);\n  if (exact) return exact;\n  if (LOB_ALIASES[lower]) return LOB_ALIASES[lower];\n  const partial = LINES_OF_BUSINESS.find((l) => l !== 'Other' && lower.includes(l.toLowerCase()));\n  return partial || 'Other';\n}\n\n// Dates are plain 'YYYY-MM-DD' strings handled in UTC to avoid DST drift.\nfunction todayIn(timeZone, override) {\n  if (override) return String(override).slice(0, 10);\n  const parts = new Intl.DateTimeFormat('en-CA', {\n    timeZone: timeZone || 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',\n  }).format(new Date());\n  return parts; // en-CA formats as YYYY-MM-DD\n}\nfunction isIsoDate(s) { return typeof s === 'string' && /^\\d{4}-\\d{2}-\\d{2}/.test(s) && !isNaN(Date.parse(s.slice(0, 10))); }\nfunction toIsoDate(value) {\n  if (value === null || value === undefined || value === '') return null;\n  const s = String(value).trim();\n  if (isIsoDate(s)) return s.slice(0, 10);\n  const m = s.match(/^(\\d{1,2})[\\/.-](\\d{1,2})[\\/.-](\\d{4})$/); // DD/MM/YYYY (Egyptian convention)\n  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;\n  return null;\n}\nfunction addDays(iso, n) {\n  const d = new Date(iso.slice(0, 10) + 'T00:00:00Z');\n  d.setUTCDate(d.getUTCDate() + n);\n  return d.toISOString().slice(0, 10);\n}\nfunction addYears(iso, n) {\n  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);\n  const out = new Date(Date.UTC(y + n, m - 1, d));\n  if (out.getUTCMonth() !== m - 1) out.setUTCDate(0); // 29 Feb -> 28 Feb\n  return out.toISOString().slice(0, 10);\n}\nfunction daysBetween(fromIso, toIso) {\n  return Math.round((Date.parse(toIso.slice(0, 10) + 'T00:00:00Z') - Date.parse(fromIso.slice(0, 10) + 'T00:00:00Z')) / 86400000);\n}\n\nfunction toNumber(value) {\n  if (value === null || value === undefined || value === '') return null;\n  if (typeof value === 'number') return Number.isFinite(value) ? value : null;\n  const n = Number(String(value).replace(/[,\\s%]/g, ''));\n  return Number.isFinite(n) ? n : null;\n}\nfunction round2(n) { return Math.round((n + Number.EPSILON) * 100) / 100; }\n// Accepts 12.5, \"12.5%\", 0.125 -> returns a fraction (0.125) as Notion \"percent\" expects.\n// Values >= 1 are read as percentages (a 100% brokerage rate is never realistic; \"1\" means 1%).\nfunction toRate(value) {\n  const n = toNumber(value);\n  if (n === null || n <= 0) return null;\n  return n >= 1 ? Math.round(n * 10000) / 1000000 : n;\n}\n\n// ---- Notion property builders ----\nconst N = {\n  title: (s) => ({ title: [{ type: 'text', text: { content: String(s ?? '').slice(0, 2000) } }] }),\n  text: (s) => ({ rich_text: s ? [{ type: 'text', text: { content: String(s).slice(0, 2000) } }] : [] }),\n  number: (n) => ({ number: n === null || n === undefined || Number.isNaN(n) ? null : n }),\n  date: (d) => ({ date: d ? { start: d } : null }),\n  select: (s) => ({ select: s ? { name: String(s).replace(/,/g, ' ').slice(0, 100) } : null }),\n  email: (s) => ({ email: s || null }),\n  phone: (s) => ({ phone_number: s || null }),\n  relation: (ids) => ({ relation: (ids || []).filter(Boolean).map((id) => ({ id })) }),\n};\n\n// ---- Notion property readers (for query results) ----\nfunction readProp(page, name) {\n  const p = page && page.properties && page.properties[name];\n  if (!p) return null;\n  switch (p.type) {\n    case 'title': case 'rich_text':\n      return (p[p.type] || []).map((t) => t.plain_text ?? (t.text && t.text.content) ?? '').join('') || null;\n    case 'number': return p.number;\n    case 'select': return p.select ? p.select.name : null;\n    case 'date': return p.date ? p.date.start : null;\n    case 'relation': return (p.relation || []).map((r) => r.id);\n    case 'email': return p.email;\n    case 'phone_number': return p.phone_number;\n    case 'checkbox': return p.checkbox;\n    default: return null;\n  }\n}\n\n// Flatten one or many Notion query responses (HTTP node with pagination emits one item per page).\nfunction notionResults(items) {\n  const out = [];\n  for (const it of items || []) {\n    const j = it && it.json ? it.json : it;\n    if (j && Array.isArray(j.results)) out.push(...j.results);\n    else if (j && j.body && Array.isArray(j.body.results)) out.push(...j.body.results);\n  }\n  return out;\n}\n\nfunction getConfig() {\n  return $('Config').first().json.config;\n}\n// ---- end shared helpers ----\n\n// ---- node: renew_filter_new.js ----\n// Keep only policies that do not have a renewal record yet (second duplicate guard).\nconst cfg = getConfig();\nconst plans = $('Plan Renewals').all();\nconst lookups = $input.all();\nif (lookups.length !== plans.length) throw new Error(`lookup/plan mismatch: ${lookups.length} vs ${plans.length}`);\nconst out = [];\nlookups.forEach((item, i) => {\n  if (notionResults([item]).length) return;            // renewal already exists -> skip\n  const p = plans[i].json;\n  out.push({ json: { plan: p, createBody: {\n    parent: { database_id: cfg.notion.renewalsDb },\n    properties: {\n      'Name': N.title(`Renewal – ${p.policyName} – exp ${p.endDate}`),\n      'Renewal Key': N.text(p.key),\n      'Policy': N.relation([p.policyId]),\n      'Client': N.relation(p.clientIds),\n      'Expiry Date': N.date(p.endDate),\n      'Days To Expiry At Creation': N.number(p.daysToExpiry),\n      'Expiring Premium': N.number(p.premium),\n      'Status': N.select('Open'),\n    },\n  } } });\n});\nreturn out;\n"
+        },
+        "id": "4224dee7-1bbe-5888-8080-41e5e6096793",
+        "name": "Filter New Renewals",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          1320,
+          0
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "https://api.notion.com/v1/pages",
+          "authentication": "predefinedCredentialType",
+          "nodeCredentialType": "notionApi",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Notion-Version",
+                "value": "2022-06-28"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify($json.createBody) }}",
+          "options": {
+            "batching": {
+              "batch": {
+                "batchSize": 1,
+                "batchInterval": 350
+              }
+            }
+          }
+        },
+        "id": "f579ec92-22e5-5c59-9dd7-04b0873d7441",
+        "name": "Create Renewal",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          1540,
+          0
+        ],
+        "credentials": {
+          "notionApi": {
+            "id": "__N8N_CRED_NOTION_ID__",
+            "name": "Notion – Broker CRM"
+          }
+        },
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 2000
+      },
+      {
+        "parameters": {
+          "jsCode": "// ---- shared helpers (prepended to every Code node by n8n/build_workflows.py) ----\nconst LINES_OF_BUSINESS = [\n  'Property All Risks', 'Business Interruption', 'Engineering', 'Liability',\n  'Product Liability', 'Environmental Liability', 'Cyber', 'D&O',\n  'Professional Indemnity', 'Marine', 'Political Violence', 'Event Cancellation',\n  'Trade Credit', 'Other',\n];\nconst LOB_ALIASES = {\n  'par': 'Property All Risks', 'property': 'Property All Risks', 'fire': 'Property All Risks',\n  'bi': 'Business Interruption', 'loss of profits': 'Business Interruption',\n  'car': 'Engineering', 'ear': 'Engineering', 'machinery breakdown': 'Engineering',\n  'contractors all risks': 'Engineering', 'erection all risks': 'Engineering',\n  'gl': 'Liability', 'public liability': 'Liability', 'third party liability': 'Liability',\n  'general liability': 'Liability', 'tpl': 'Liability',\n  'cyber & ransomware': 'Cyber', 'cyber and ransomware': 'Cyber', 'ransomware': 'Cyber',\n  'do': 'D&O', 'd and o': 'D&O', 'directors and officers': 'D&O', 'directors & officers': 'D&O',\n  'pi': 'Professional Indemnity', 'e&o': 'Professional Indemnity', 'errors and omissions': 'Professional Indemnity',\n  'cargo': 'Marine', 'marine cargo': 'Marine', 'marine hull': 'Marine',\n  'pv': 'Political Violence', 'terrorism': 'Political Violence', 'srcc': 'Political Violence',\n  'credit': 'Trade Credit', 'product': 'Product Liability', 'products liability': 'Product Liability',\n  'environmental': 'Environmental Liability', 'pollution': 'Environmental Liability',\n};\n\nfunction normalizeLob(value) {\n  if (value === null || value === undefined) return 'Other';\n  const raw = String(value).trim();\n  if (!raw) return 'Other';\n  const lower = raw.toLowerCase();\n  const exact = LINES_OF_BUSINESS.find((l) => l.toLowerCase() === lower);\n  if (exact) return exact;\n  if (LOB_ALIASES[lower]) return LOB_ALIASES[lower];\n  const partial = LINES_OF_BUSINESS.find((l) => l !== 'Other' && lower.includes(l.toLowerCase()));\n  return partial || 'Other';\n}\n\n// Dates are plain 'YYYY-MM-DD' strings handled in UTC to avoid DST drift.\nfunction todayIn(timeZone, override) {\n  if (override) return String(override).slice(0, 10);\n  const parts = new Intl.DateTimeFormat('en-CA', {\n    timeZone: timeZone || 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',\n  }).format(new Date());\n  return parts; // en-CA formats as YYYY-MM-DD\n}\nfunction isIsoDate(s) { return typeof s === 'string' && /^\\d{4}-\\d{2}-\\d{2}/.test(s) && !isNaN(Date.parse(s.slice(0, 10))); }\nfunction toIsoDate(value) {\n  if (value === null || value === undefined || value === '') return null;\n  const s = String(value).trim();\n  if (isIsoDate(s)) return s.slice(0, 10);\n  const m = s.match(/^(\\d{1,2})[\\/.-](\\d{1,2})[\\/.-](\\d{4})$/); // DD/MM/YYYY (Egyptian convention)\n  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;\n  return null;\n}\nfunction addDays(iso, n) {\n  const d = new Date(iso.slice(0, 10) + 'T00:00:00Z');\n  d.setUTCDate(d.getUTCDate() + n);\n  return d.toISOString().slice(0, 10);\n}\nfunction addYears(iso, n) {\n  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);\n  const out = new Date(Date.UTC(y + n, m - 1, d));\n  if (out.getUTCMonth() !== m - 1) out.setUTCDate(0); // 29 Feb -> 28 Feb\n  return out.toISOString().slice(0, 10);\n}\nfunction daysBetween(fromIso, toIso) {\n  return Math.round((Date.parse(toIso.slice(0, 10) + 'T00:00:00Z') - Date.parse(fromIso.slice(0, 10) + 'T00:00:00Z')) / 86400000);\n}\n\nfunction toNumber(value) {\n  if (value === null || value === undefined || value === '') return null;\n  if (typeof value === 'number') return Number.isFinite(value) ? value : null;\n  const n = Number(String(value).replace(/[,\\s%]/g, ''));\n  return Number.isFinite(n) ? n : null;\n}\nfunction round2(n) { return Math.round((n + Number.EPSILON) * 100) / 100; }\n// Accepts 12.5, \"12.5%\", 0.125 -> returns a fraction (0.125) as Notion \"percent\" expects.\n// Values >= 1 are read as percentages (a 100% brokerage rate is never realistic; \"1\" means 1%).\nfunction toRate(value) {\n  const n = toNumber(value);\n  if (n === null || n <= 0) return null;\n  return n >= 1 ? Math.round(n * 10000) / 1000000 : n;\n}\n\n// ---- Notion property builders ----\nconst N = {\n  title: (s) => ({ title: [{ type: 'text', text: { content: String(s ?? '').slice(0, 2000) } }] }),\n  text: (s) => ({ rich_text: s ? [{ type: 'text', text: { content: String(s).slice(0, 2000) } }] : [] }),\n  number: (n) => ({ number: n === null || n === undefined || Number.isNaN(n) ? null : n }),\n  date: (d) => ({ date: d ? { start: d } : null }),\n  select: (s) => ({ select: s ? { name: String(s).replace(/,/g, ' ').slice(0, 100) } : null }),\n  email: (s) => ({ email: s || null }),\n  phone: (s) => ({ phone_number: s || null }),\n  relation: (ids) => ({ relation: (ids || []).filter(Boolean).map((id) => ({ id })) }),\n};\n\n// ---- Notion property readers (for query results) ----\nfunction readProp(page, name) {\n  const p = page && page.properties && page.properties[name];\n  if (!p) return null;\n  switch (p.type) {\n    case 'title': case 'rich_text':\n      return (p[p.type] || []).map((t) => t.plain_text ?? (t.text && t.text.content) ?? '').join('') || null;\n    case 'number': return p.number;\n    case 'select': return p.select ? p.select.name : null;\n    case 'date': return p.date ? p.date.start : null;\n    case 'relation': return (p.relation || []).map((r) => r.id);\n    case 'email': return p.email;\n    case 'phone_number': return p.phone_number;\n    case 'checkbox': return p.checkbox;\n    default: return null;\n  }\n}\n\n// Flatten one or many Notion query responses (HTTP node with pagination emits one item per page).\nfunction notionResults(items) {\n  const out = [];\n  for (const it of items || []) {\n    const j = it && it.json ? it.json : it;\n    if (j && Array.isArray(j.results)) out.push(...j.results);\n    else if (j && j.body && Array.isArray(j.body.results)) out.push(...j.body.results);\n  }\n  return out;\n}\n\nfunction getConfig() {\n  return $('Config').first().json.config;\n}\n// ---- end shared helpers ----\n\n// ---- node: renew_prepare_deals.js ----\n// Pipedrive renewal deal for each newly created Notion renewal record.\nconst cfg = getConfig();\nconst created = $input.all();\nconst filtered = $('Filter New Renewals').all();\nreturn created.map((item, i) => {\n  const p = filtered[i].json.plan;\n  const deal = {\n    title: `Renewal – ${p.policyName}${p.policyNumber ? ' (' + p.policyNumber + ')' : ''} – exp ${p.endDate}`,\n    value: p.premium || 0,\n    currency: p.currency,\n    expected_close_date: p.endDate,\n  };\n  if (p.pipedriveOrgId) deal.org_id = p.pipedriveOrgId;\n  if (cfg.pipedrive.renewalPipelineId) deal.pipeline_id = cfg.pipedrive.renewalPipelineId;\n  if (cfg.pipedrive.renewalStageId) deal.stage_id = cfg.pipedrive.renewalStageId;\n  return { json: { renewalPageId: item.json.id, policyId: p.policyId, key: p.key, dealBody: deal } };\n});\n"
+        },
+        "id": "7e596088-a344-5b22-a106-55f945e4bf9b",
+        "name": "Prepare Pipedrive Deals",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          1760,
+          0
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "https://api.pipedrive.com/v1/deals",
+          "authentication": "predefinedCredentialType",
+          "nodeCredentialType": "pipedriveApi",
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify($json.dealBody) }}",
+          "options": {}
+        },
+        "id": "dddbe69c-29b6-55cb-906e-73403ac9c4ca",
+        "name": "Create Renewal Deal",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          1980,
+          0
+        ],
+        "credentials": {
+          "pipedriveApi": {
+            "id": "__N8N_CRED_PIPEDRIVE_ID__",
+            "name": "Pipedrive – Broker CRM"
+          }
+        },
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 2000
+      },
+      {
+        "parameters": {
+          "jsCode": "// ---- shared helpers (prepended to every Code node by n8n/build_workflows.py) ----\nconst LINES_OF_BUSINESS = [\n  'Property All Risks', 'Business Interruption', 'Engineering', 'Liability',\n  'Product Liability', 'Environmental Liability', 'Cyber', 'D&O',\n  'Professional Indemnity', 'Marine', 'Political Violence', 'Event Cancellation',\n  'Trade Credit', 'Other',\n];\nconst LOB_ALIASES = {\n  'par': 'Property All Risks', 'property': 'Property All Risks', 'fire': 'Property All Risks',\n  'bi': 'Business Interruption', 'loss of profits': 'Business Interruption',\n  'car': 'Engineering', 'ear': 'Engineering', 'machinery breakdown': 'Engineering',\n  'contractors all risks': 'Engineering', 'erection all risks': 'Engineering',\n  'gl': 'Liability', 'public liability': 'Liability', 'third party liability': 'Liability',\n  'general liability': 'Liability', 'tpl': 'Liability',\n  'cyber & ransomware': 'Cyber', 'cyber and ransomware': 'Cyber', 'ransomware': 'Cyber',\n  'do': 'D&O', 'd and o': 'D&O', 'directors and officers': 'D&O', 'directors & officers': 'D&O',\n  'pi': 'Professional Indemnity', 'e&o': 'Professional Indemnity', 'errors and omissions': 'Professional Indemnity',\n  'cargo': 'Marine', 'marine cargo': 'Marine', 'marine hull': 'Marine',\n  'pv': 'Political Violence', 'terrorism': 'Political Violence', 'srcc': 'Political Violence',\n  'credit': 'Trade Credit', 'product': 'Product Liability', 'products liability': 'Product Liability',\n  'environmental': 'Environmental Liability', 'pollution': 'Environmental Liability',\n};\n\nfunction normalizeLob(value) {\n  if (value === null || value === undefined) return 'Other';\n  const raw = String(value).trim();\n  if (!raw) return 'Other';\n  const lower = raw.toLowerCase();\n  const exact = LINES_OF_BUSINESS.find((l) => l.toLowerCase() === lower);\n  if (exact) return exact;\n  if (LOB_ALIASES[lower]) return LOB_ALIASES[lower];\n  const partial = LINES_OF_BUSINESS.find((l) => l !== 'Other' && lower.includes(l.toLowerCase()));\n  return partial || 'Other';\n}\n\n// Dates are plain 'YYYY-MM-DD' strings handled in UTC to avoid DST drift.\nfunction todayIn(timeZone, override) {\n  if (override) return String(override).slice(0, 10);\n  const parts = new Intl.DateTimeFormat('en-CA', {\n    timeZone: timeZone || 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',\n  }).format(new Date());\n  return parts; // en-CA formats as YYYY-MM-DD\n}\nfunction isIsoDate(s) { return typeof s === 'string' && /^\\d{4}-\\d{2}-\\d{2}/.test(s) && !isNaN(Date.parse(s.slice(0, 10))); }\nfunction toIsoDate(value) {\n  if (value === null || value === undefined || value === '') return null;\n  const s = String(value).trim();\n  if (isIsoDate(s)) return s.slice(0, 10);\n  const m = s.match(/^(\\d{1,2})[\\/.-](\\d{1,2})[\\/.-](\\d{4})$/); // DD/MM/YYYY (Egyptian convention)\n  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;\n  return null;\n}\nfunction addDays(iso, n) {\n  const d = new Date(iso.slice(0, 10) + 'T00:00:00Z');\n  d.setUTCDate(d.getUTCDate() + n);\n  return d.toISOString().slice(0, 10);\n}\nfunction addYears(iso, n) {\n  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);\n  const out = new Date(Date.UTC(y + n, m - 1, d));\n  if (out.getUTCMonth() !== m - 1) out.setUTCDate(0); // 29 Feb -> 28 Feb\n  return out.toISOString().slice(0, 10);\n}\nfunction daysBetween(fromIso, toIso) {\n  return Math.round((Date.parse(toIso.slice(0, 10) + 'T00:00:00Z') - Date.parse(fromIso.slice(0, 10) + 'T00:00:00Z')) / 86400000);\n}\n\nfunction toNumber(value) {\n  if (value === null || value === undefined || value === '') return null;\n  if (typeof value === 'number') return Number.isFinite(value) ? value : null;\n  const n = Number(String(value).replace(/[,\\s%]/g, ''));\n  return Number.isFinite(n) ? n : null;\n}\nfunction round2(n) { return Math.round((n + Number.EPSILON) * 100) / 100; }\n// Accepts 12.5, \"12.5%\", 0.125 -> returns a fraction (0.125) as Notion \"percent\" expects.\n// Values >= 1 are read as percentages (a 100% brokerage rate is never realistic; \"1\" means 1%).\nfunction toRate(value) {\n  const n = toNumber(value);\n  if (n === null || n <= 0) return null;\n  return n >= 1 ? Math.round(n * 10000) / 1000000 : n;\n}\n\n// ---- Notion property builders ----\nconst N = {\n  title: (s) => ({ title: [{ type: 'text', text: { content: String(s ?? '').slice(0, 2000) } }] }),\n  text: (s) => ({ rich_text: s ? [{ type: 'text', text: { content: String(s).slice(0, 2000) } }] : [] }),\n  number: (n) => ({ number: n === null || n === undefined || Number.isNaN(n) ? null : n }),\n  date: (d) => ({ date: d ? { start: d } : null }),\n  select: (s) => ({ select: s ? { name: String(s).replace(/,/g, ' ').slice(0, 100) } : null }),\n  email: (s) => ({ email: s || null }),\n  phone: (s) => ({ phone_number: s || null }),\n  relation: (ids) => ({ relation: (ids || []).filter(Boolean).map((id) => ({ id })) }),\n};\n\n// ---- Notion property readers (for query results) ----\nfunction readProp(page, name) {\n  const p = page && page.properties && page.properties[name];\n  if (!p) return null;\n  switch (p.type) {\n    case 'title': case 'rich_text':\n      return (p[p.type] || []).map((t) => t.plain_text ?? (t.text && t.text.content) ?? '').join('') || null;\n    case 'number': return p.number;\n    case 'select': return p.select ? p.select.name : null;\n    case 'date': return p.date ? p.date.start : null;\n    case 'relation': return (p.relation || []).map((r) => r.id);\n    case 'email': return p.email;\n    case 'phone_number': return p.phone_number;\n    case 'checkbox': return p.checkbox;\n    default: return null;\n  }\n}\n\n// Flatten one or many Notion query responses (HTTP node with pagination emits one item per page).\nfunction notionResults(items) {\n  const out = [];\n  for (const it of items || []) {\n    const j = it && it.json ? it.json : it;\n    if (j && Array.isArray(j.results)) out.push(...j.results);\n    else if (j && j.body && Array.isArray(j.body.results)) out.push(...j.body.results);\n  }\n  return out;\n}\n\nfunction getConfig() {\n  return $('Config').first().json.config;\n}\n// ---- end shared helpers ----\n\n// ---- node: renew_prepare_updates.js ----\n// Link the Pipedrive deal back to the renewal and mark the policy's renewal as started.\nconst prepared = $('Prepare Pipedrive Deals').all();\nreturn $input.all().map((item, i) => {\n  const dealId = item.json && item.json.data ? item.json.data.id : null;\n  const p = prepared[i].json;\n  return { json: {\n    renewalPageId: p.renewalPageId,\n    policyId: p.policyId,\n    key: p.key,\n    pipedriveDealId: dealId,\n    renewalPatch: { properties: { 'Pipedrive Deal ID': N.number(dealId) } },\n    policyPatch: { properties: { 'Renewal Status': N.select('In Progress') } },\n  } };\n});\n"
+        },
+        "id": "cffb1c32-4799-5f38-b5cb-a5345812d81a",
+        "name": "Prepare Updates",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          2200,
+          0
+        ]
+      },
+      {
+        "parameters": {
+          "method": "PATCH",
+          "url": "=https://api.notion.com/v1/pages/{{ $json.renewalPageId }}",
+          "authentication": "predefinedCredentialType",
+          "nodeCredentialType": "notionApi",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Notion-Version",
+                "value": "2022-06-28"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify($json.renewalPatch) }}",
+          "options": {
+            "batching": {
+              "batch": {
+                "batchSize": 1,
+                "batchInterval": 350
+              }
+            }
+          }
+        },
+        "id": "dc5d2a63-c92f-5fdf-b7a2-c406c4d7aa07",
+        "name": "Link Deal To Renewal",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          2420,
+          0
+        ],
+        "credentials": {
+          "notionApi": {
+            "id": "__N8N_CRED_NOTION_ID__",
+            "name": "Notion – Broker CRM"
+          }
+        },
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 2000
+      },
+      {
+        "parameters": {
+          "method": "PATCH",
+          "url": "=https://api.notion.com/v1/pages/{{ $('Prepare Updates').item.json.policyId }}",
+          "authentication": "predefinedCredentialType",
+          "nodeCredentialType": "notionApi",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Notion-Version",
+                "value": "2022-06-28"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify($('Prepare Updates').item.json.policyPatch) }}",
+          "options": {
+            "batching": {
+              "batch": {
+                "batchSize": 1,
+                "batchInterval": 350
+              }
+            }
+          }
+        },
+        "id": "d35757ab-e44c-5872-922a-8ca40a232c21",
+        "name": "Mark Policy In Progress",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          2640,
+          0
+        ],
+        "credentials": {
+          "notionApi": {
+            "id": "__N8N_CRED_NOTION_ID__",
+            "name": "Notion – Broker CRM"
+          }
+        },
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 2000
+      },
+      {
+        "parameters": {
+          "jsCode": "// ---- shared helpers (prepended to every Code node by n8n/build_workflows.py) ----\nconst LINES_OF_BUSINESS = [\n  'Property All Risks', 'Business Interruption', 'Engineering', 'Liability',\n  'Product Liability', 'Environmental Liability', 'Cyber', 'D&O',\n  'Professional Indemnity', 'Marine', 'Political Violence', 'Event Cancellation',\n  'Trade Credit', 'Other',\n];\nconst LOB_ALIASES = {\n  'par': 'Property All Risks', 'property': 'Property All Risks', 'fire': 'Property All Risks',\n  'bi': 'Business Interruption', 'loss of profits': 'Business Interruption',\n  'car': 'Engineering', 'ear': 'Engineering', 'machinery breakdown': 'Engineering',\n  'contractors all risks': 'Engineering', 'erection all risks': 'Engineering',\n  'gl': 'Liability', 'public liability': 'Liability', 'third party liability': 'Liability',\n  'general liability': 'Liability', 'tpl': 'Liability',\n  'cyber & ransomware': 'Cyber', 'cyber and ransomware': 'Cyber', 'ransomware': 'Cyber',\n  'do': 'D&O', 'd and o': 'D&O', 'directors and officers': 'D&O', 'directors & officers': 'D&O',\n  'pi': 'Professional Indemnity', 'e&o': 'Professional Indemnity', 'errors and omissions': 'Professional Indemnity',\n  'cargo': 'Marine', 'marine cargo': 'Marine', 'marine hull': 'Marine',\n  'pv': 'Political Violence', 'terrorism': 'Political Violence', 'srcc': 'Political Violence',\n  'credit': 'Trade Credit', 'product': 'Product Liability', 'products liability': 'Product Liability',\n  'environmental': 'Environmental Liability', 'pollution': 'Environmental Liability',\n};\n\nfunction normalizeLob(value) {\n  if (value === null || value === undefined) return 'Other';\n  const raw = String(value).trim();\n  if (!raw) return 'Other';\n  const lower = raw.toLowerCase();\n  const exact = LINES_OF_BUSINESS.find((l) => l.toLowerCase() === lower);\n  if (exact) return exact;\n  if (LOB_ALIASES[lower]) return LOB_ALIASES[lower];\n  const partial = LINES_OF_BUSINESS.find((l) => l !== 'Other' && lower.includes(l.toLowerCase()));\n  return partial || 'Other';\n}\n\n// Dates are plain 'YYYY-MM-DD' strings handled in UTC to avoid DST drift.\nfunction todayIn(timeZone, override) {\n  if (override) return String(override).slice(0, 10);\n  const parts = new Intl.DateTimeFormat('en-CA', {\n    timeZone: timeZone || 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',\n  }).format(new Date());\n  return parts; // en-CA formats as YYYY-MM-DD\n}\nfunction isIsoDate(s) { return typeof s === 'string' && /^\\d{4}-\\d{2}-\\d{2}/.test(s) && !isNaN(Date.parse(s.slice(0, 10))); }\nfunction toIsoDate(value) {\n  if (value === null || value === undefined || value === '') return null;\n  const s = String(value).trim();\n  if (isIsoDate(s)) return s.slice(0, 10);\n  const m = s.match(/^(\\d{1,2})[\\/.-](\\d{1,2})[\\/.-](\\d{4})$/); // DD/MM/YYYY (Egyptian convention)\n  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;\n  return null;\n}\nfunction addDays(iso, n) {\n  const d = new Date(iso.slice(0, 10) + 'T00:00:00Z');\n  d.setUTCDate(d.getUTCDate() + n);\n  return d.toISOString().slice(0, 10);\n}\nfunction addYears(iso, n) {\n  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);\n  const out = new Date(Date.UTC(y + n, m - 1, d));\n  if (out.getUTCMonth() !== m - 1) out.setUTCDate(0); // 29 Feb -> 28 Feb\n  return out.toISOString().slice(0, 10);\n}\nfunction daysBetween(fromIso, toIso) {\n  return Math.round((Date.parse(toIso.slice(0, 10) + 'T00:00:00Z') - Date.parse(fromIso.slice(0, 10) + 'T00:00:00Z')) / 86400000);\n}\n\nfunction toNumber(value) {\n  if (value === null || value === undefined || value === '') return null;\n  if (typeof value === 'number') return Number.isFinite(value) ? value : null;\n  const n = Number(String(value).replace(/[,\\s%]/g, ''));\n  return Number.isFinite(n) ? n : null;\n}\nfunction round2(n) { return Math.round((n + Number.EPSILON) * 100) / 100; }\n// Accepts 12.5, \"12.5%\", 0.125 -> returns a fraction (0.125) as Notion \"percent\" expects.\n// Values >= 1 are read as percentages (a 100% brokerage rate is never realistic; \"1\" means 1%).\nfunction toRate(value) {\n  const n = toNumber(value);\n  if (n === null || n <= 0) return null;\n  return n >= 1 ? Math.round(n * 10000) / 1000000 : n;\n}\n\n// ---- Notion property builders ----\nconst N = {\n  title: (s) => ({ title: [{ type: 'text', text: { content: String(s ?? '').slice(0, 2000) } }] }),\n  text: (s) => ({ rich_text: s ? [{ type: 'text', text: { content: String(s).slice(0, 2000) } }] : [] }),\n  number: (n) => ({ number: n === null || n === undefined || Number.isNaN(n) ? null : n }),\n  date: (d) => ({ date: d ? { start: d } : null }),\n  select: (s) => ({ select: s ? { name: String(s).replace(/,/g, ' ').slice(0, 100) } : null }),\n  email: (s) => ({ email: s || null }),\n  phone: (s) => ({ phone_number: s || null }),\n  relation: (ids) => ({ relation: (ids || []).filter(Boolean).map((id) => ({ id })) }),\n};\n\n// ---- Notion property readers (for query results) ----\nfunction readProp(page, name) {\n  const p = page && page.properties && page.properties[name];\n  if (!p) return null;\n  switch (p.type) {\n    case 'title': case 'rich_text':\n      return (p[p.type] || []).map((t) => t.plain_text ?? (t.text && t.text.content) ?? '').join('') || null;\n    case 'number': return p.number;\n    case 'select': return p.select ? p.select.name : null;\n    case 'date': return p.date ? p.date.start : null;\n    case 'relation': return (p.relation || []).map((r) => r.id);\n    case 'email': return p.email;\n    case 'phone_number': return p.phone_number;\n    case 'checkbox': return p.checkbox;\n    default: return null;\n  }\n}\n\n// Flatten one or many Notion query responses (HTTP node with pagination emits one item per page).\nfunction notionResults(items) {\n  const out = [];\n  for (const it of items || []) {\n    const j = it && it.json ? it.json : it;\n    if (j && Array.isArray(j.results)) out.push(...j.results);\n    else if (j && j.body && Array.isArray(j.body.results)) out.push(...j.body.results);\n  }\n  return out;\n}\n\nfunction getConfig() {\n  return $('Config').first().json.config;\n}\n// ---- end shared helpers ----\n\n// ---- node: renew_summary.js ----\nconst rows = $('Prepare Updates').all().map((i) => i.json);\nreturn [{ json: {\n  renewalsCreated: rows.length,\n  renewals: rows.map((r) => ({ key: r.key, renewalPageId: r.renewalPageId, pipedriveDealId: r.pipedriveDealId })),\n} }];\n"
+        },
+        "id": "9fa64eb4-a552-5d53-a0d2-7d3db1da72e3",
+        "name": "Summary",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          2860,
+          0
+        ]
+      }
+    ],
+    "connections": {
+      "Daily 08:15": {
+        "main": [
+          [
+            {
+              "node": "Config",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Config": {
+        "main": [
+          [
+            {
+              "node": "Build Renewal Query",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Build Renewal Query": {
+        "main": [
+          [
+            {
+              "node": "Query Expiring Policies",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Query Expiring Policies": {
+        "main": [
+          [
+            {
+              "node": "Plan Renewals",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Plan Renewals": {
+        "main": [
+          [
+            {
+              "node": "Find Renewal",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Find Renewal": {
+        "main": [
+          [
+            {
+              "node": "Filter New Renewals",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Filter New Renewals": {
+        "main": [
+          [
+            {
+              "node": "Create Renewal",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Create Renewal": {
+        "main": [
+          [
+            {
+              "node": "Prepare Pipedrive Deals",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Prepare Pipedrive Deals": {
+        "main": [
+          [
+            {
+              "node": "Create Renewal Deal",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Create Renewal Deal": {
+        "main": [
+          [
+            {
+              "node": "Prepare Updates",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Prepare Updates": {
+        "main": [
+          [
+            {
+              "node": "Link Deal To Renewal",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Link Deal To Renewal": {
+        "main": [
+          [
+            {
+              "node": "Mark Policy In Progress",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Mark Policy In Progress": {
+        "main": [
+          [
+            {
+              "node": "Summary",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      }
+    },
+    "settings": {
+      "executionOrder": "v1",
+      "timezone": "Africa/Cairo",
+      "saveDataErrorExecution": "all",
+      "saveDataSuccessExecution": "all",
+      "saveManualExecutions": true,
+      "callerPolicy": "workflowsFromSameOwner"
+    },
+    "pinData": {},
+    "meta": {
+      "templateCredsSetupCompleted": false,
+      "description": "Daily: for every active policy expiring within 60 days whose renewal has not started, create one Notion renewal record and one Pipedrive renewal deal. Duplicates are prevented by the policy's Renewal Status and a unique Renewal Key."
+    },
+    "tags": []
+  },
+  {
+    "id": "BrkEosScorecard1",
+    "name": "Broker CRM – EOS Weekly Scorecard (JSON / Markdown)",
+    "active": false,
+    "nodes": [
+      {
+        "parameters": {
+          "httpMethod": "GET",
+          "path": "eos-report",
+          "authentication": "headerAuth",
+          "responseMode": "responseNode",
+          "options": {}
+        },
+        "id": "9ae45425-4b86-5ef0-9ff9-fae8e95609be",
+        "name": "Report Webhook",
+        "type": "n8n-nodes-base.webhook",
+        "typeVersion": 2,
+        "position": [
+          0,
+          0
+        ],
+        "credentials": {
+          "httpHeaderAuth": {
+            "id": "__N8N_CRED_REPORT_HEADER_ID__",
+            "name": "EOS Report API Key"
+          }
+        },
+        "webhookId": "17f4155a-14a8-5e6f-9d02-87e3953bfbb7"
+      },
+      {
+        "parameters": {
+          "rule": {
+            "interval": [
+              {
+                "field": "weeks",
+                "triggerAtDay": [
+                  0
+                ],
+                "triggerAtHour": 7,
+                "triggerAtMinute": 45
+              }
+            ]
+          }
+        },
+        "id": "b4d2480e-2503-5b85-8b72-c4f362b15efc",
+        "name": "Weekly Sunday 07:45",
+        "type": "n8n-nodes-base.scheduleTrigger",
+        "typeVersion": 1.2,
+        "position": [
+          220,
+          200
+        ]
+      },
+      {
+        "parameters": {
+          "jsCode": "// ---- shared helpers (prepended to every Code node by n8n/build_workflows.py) ----\nconst LINES_OF_BUSINESS = [\n  'Property All Risks', 'Business Interruption', 'Engineering', 'Liability',\n  'Product Liability', 'Environmental Liability', 'Cyber', 'D&O',\n  'Professional Indemnity', 'Marine', 'Political Violence', 'Event Cancellation',\n  'Trade Credit', 'Other',\n];\nconst LOB_ALIASES = {\n  'par': 'Property All Risks', 'property': 'Property All Risks', 'fire': 'Property All Risks',\n  'bi': 'Business Interruption', 'loss of profits': 'Business Interruption',\n  'car': 'Engineering', 'ear': 'Engineering', 'machinery breakdown': 'Engineering',\n  'contractors all risks': 'Engineering', 'erection all risks': 'Engineering',\n  'gl': 'Liability', 'public liability': 'Liability', 'third party liability': 'Liability',\n  'general liability': 'Liability', 'tpl': 'Liability',\n  'cyber & ransomware': 'Cyber', 'cyber and ransomware': 'Cyber', 'ransomware': 'Cyber',\n  'do': 'D&O', 'd and o': 'D&O', 'directors and officers': 'D&O', 'directors & officers': 'D&O',\n  'pi': 'Professional Indemnity', 'e&o': 'Professional Indemnity', 'errors and omissions': 'Professional Indemnity',\n  'cargo': 'Marine', 'marine cargo': 'Marine', 'marine hull': 'Marine',\n  'pv': 'Political Violence', 'terrorism': 'Political Violence', 'srcc': 'Political Violence',\n  'credit': 'Trade Credit', 'product': 'Product Liability', 'products liability': 'Product Liability',\n  'environmental': 'Environmental Liability', 'pollution': 'Environmental Liability',\n};\n\nfunction normalizeLob(value) {\n  if (value === null || value === undefined) return 'Other';\n  const raw = String(value).trim();\n  if (!raw) return 'Other';\n  const lower = raw.toLowerCase();\n  const exact = LINES_OF_BUSINESS.find((l) => l.toLowerCase() === lower);\n  if (exact) return exact;\n  if (LOB_ALIASES[lower]) return LOB_ALIASES[lower];\n  const partial = LINES_OF_BUSINESS.find((l) => l !== 'Other' && lower.includes(l.toLowerCase()));\n  return partial || 'Other';\n}\n\n// Dates are plain 'YYYY-MM-DD' strings handled in UTC to avoid DST drift.\nfunction todayIn(timeZone, override) {\n  if (override) return String(override).slice(0, 10);\n  const parts = new Intl.DateTimeFormat('en-CA', {\n    timeZone: timeZone || 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',\n  }).format(new Date());\n  return parts; // en-CA formats as YYYY-MM-DD\n}\nfunction isIsoDate(s) { return typeof s === 'string' && /^\\d{4}-\\d{2}-\\d{2}/.test(s) && !isNaN(Date.parse(s.slice(0, 10))); }\nfunction toIsoDate(value) {\n  if (value === null || value === undefined || value === '') return null;\n  const s = String(value).trim();\n  if (isIsoDate(s)) return s.slice(0, 10);\n  const m = s.match(/^(\\d{1,2})[\\/.-](\\d{1,2})[\\/.-](\\d{4})$/); // DD/MM/YYYY (Egyptian convention)\n  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;\n  return null;\n}\nfunction addDays(iso, n) {\n  const d = new Date(iso.slice(0, 10) + 'T00:00:00Z');\n  d.setUTCDate(d.getUTCDate() + n);\n  return d.toISOString().slice(0, 10);\n}\nfunction addYears(iso, n) {\n  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);\n  const out = new Date(Date.UTC(y + n, m - 1, d));\n  if (out.getUTCMonth() !== m - 1) out.setUTCDate(0); // 29 Feb -> 28 Feb\n  return out.toISOString().slice(0, 10);\n}\nfunction daysBetween(fromIso, toIso) {\n  return Math.round((Date.parse(toIso.slice(0, 10) + 'T00:00:00Z') - Date.parse(fromIso.slice(0, 10) + 'T00:00:00Z')) / 86400000);\n}\n\nfunction toNumber(value) {\n  if (value === null || value === undefined || value === '') return null;\n  if (typeof value === 'number') return Number.isFinite(value) ? value : null;\n  const n = Number(String(value).replace(/[,\\s%]/g, ''));\n  return Number.isFinite(n) ? n : null;\n}\nfunction round2(n) { return Math.round((n + Number.EPSILON) * 100) / 100; }\n// Accepts 12.5, \"12.5%\", 0.125 -> returns a fraction (0.125) as Notion \"percent\" expects.\n// Values >= 1 are read as percentages (a 100% brokerage rate is never realistic; \"1\" means 1%).\nfunction toRate(value) {\n  const n = toNumber(value);\n  if (n === null || n <= 0) return null;\n  return n >= 1 ? Math.round(n * 10000) / 1000000 : n;\n}\n\n// ---- Notion property builders ----\nconst N = {\n  title: (s) => ({ title: [{ type: 'text', text: { content: String(s ?? '').slice(0, 2000) } }] }),\n  text: (s) => ({ rich_text: s ? [{ type: 'text', text: { content: String(s).slice(0, 2000) } }] : [] }),\n  number: (n) => ({ number: n === null || n === undefined || Number.isNaN(n) ? null : n }),\n  date: (d) => ({ date: d ? { start: d } : null }),\n  select: (s) => ({ select: s ? { name: String(s).replace(/,/g, ' ').slice(0, 100) } : null }),\n  email: (s) => ({ email: s || null }),\n  phone: (s) => ({ phone_number: s || null }),\n  relation: (ids) => ({ relation: (ids || []).filter(Boolean).map((id) => ({ id })) }),\n};\n\n// ---- Notion property readers (for query results) ----\nfunction readProp(page, name) {\n  const p = page && page.properties && page.properties[name];\n  if (!p) return null;\n  switch (p.type) {\n    case 'title': case 'rich_text':\n      return (p[p.type] || []).map((t) => t.plain_text ?? (t.text && t.text.content) ?? '').join('') || null;\n    case 'number': return p.number;\n    case 'select': return p.select ? p.select.name : null;\n    case 'date': return p.date ? p.date.start : null;\n    case 'relation': return (p.relation || []).map((r) => r.id);\n    case 'email': return p.email;\n    case 'phone_number': return p.phone_number;\n    case 'checkbox': return p.checkbox;\n    default: return null;\n  }\n}\n\n// Flatten one or many Notion query responses (HTTP node with pagination emits one item per page).\nfunction notionResults(items) {\n  const out = [];\n  for (const it of items || []) {\n    const j = it && it.json ? it.json : it;\n    if (j && Array.isArray(j.results)) out.push(...j.results);\n    else if (j && j.body && Array.isArray(j.body.results)) out.push(...j.body.results);\n  }\n  return out;\n}\n\nfunction getConfig() {\n  return $('Config').first().json.config;\n}\n// ---- end shared helpers ----\n\n// ---- node: config.js ----\n// Config: the only node holding environment-specific values.\n// The double-underscore placeholders are filled by scripts/render_workflows.py from notion/notion_ids.json and .env.\nconst CONFIG = {\n  notion: {\n    version: '2022-06-28',\n    clientsDb: '__NOTION_DB_CLIENTS__',\n    policiesDb: '__NOTION_DB_POLICIES__',\n    commissionsDb: '__NOTION_DB_COMMISSIONS__',\n    renewalsDb: '__NOTION_DB_RENEWALS__',\n    reportsParentPageId: '__NOTION_REPORTS_PAGE_ID__',\n  },\n  pipedrive: {\n    // Deal custom fields, by field NAME as shown in Pipedrive or by the 40-char field key.\n    fields: {\n      policyNumber: '__PD_FIELD_POLICY_NUMBER__',\n      lineOfBusiness: '__PD_FIELD_LINE_OF_BUSINESS__',\n      insurer: '__PD_FIELD_INSURER__',\n      startDate: '__PD_FIELD_START_DATE__',\n      endDate: '__PD_FIELD_END_DATE__',\n      sumInsured: '__PD_FIELD_SUM_INSURED__',\n      commissionRate: '__PD_FIELD_COMMISSION_RATE__',\n    },\n    renewalPipelineId: '__PIPEDRIVE_RENEWAL_PIPELINE_ID__',\n    renewalStageId: '__PIPEDRIVE_RENEWAL_STAGE_ID__',\n  },\n  business: {\n    timezone: 'Africa/Cairo',\n    defaultCurrency: 'EGP',\n    defaultCommissionRate: Number('__DEFAULT_COMMISSION_RATE__'),\n    commissionDueDays: 45,\n    renewalWindowDays: 60,\n    renewalUrgentDays: 30,\n  },\n  eos: {\n    periodDays: 7,\n    goals: { newPolicies: 2, renewalsNotStartedUrgent: 0, overdueCommissions: 0, retentionRate: 0.85 },\n  },\n  // Leave null in production. Tests set a fixed date here.\n  today: null,\n};\n\n// Fail loudly if the workflow was imported without running render_workflows.py.\nconst unrendered = [\n  CONFIG.notion.clientsDb, CONFIG.notion.policiesDb, CONFIG.notion.commissionsDb, CONFIG.notion.renewalsDb,\n].filter((v) => !v || v.startsWith('__'));\nif (unrendered.length) {\n  throw new Error('Notion database IDs are not set. Run: python3 scripts/render_workflows.py and import n8n/dist/n8n_workflows.rendered.json');\n}\nconst DEFAULT_FIELD_NAMES = {\n  policyNumber: 'Policy Number', lineOfBusiness: 'Line of Business', insurer: 'Insurer',\n  startDate: 'Policy Start Date', endDate: 'Policy End Date', sumInsured: 'Sum Insured',\n  commissionRate: 'Commission Rate',\n};\nfor (const [k, v] of Object.entries(CONFIG.pipedrive.fields)) {\n  if (!v || v.startsWith('__')) CONFIG.pipedrive.fields[k] = DEFAULT_FIELD_NAMES[k];\n}\nfor (const k of ['renewalPipelineId', 'renewalStageId']) {\n  const v = CONFIG.pipedrive[k];\n  CONFIG.pipedrive[k] = v && !String(v).startsWith('__') && Number(v) ? Number(v) : null;\n}\nif (!CONFIG.notion.reportsParentPageId || CONFIG.notion.reportsParentPageId.startsWith('__')) {\n  CONFIG.notion.reportsParentPageId = null;\n}\nif (!Number.isFinite(CONFIG.business.defaultCommissionRate) || CONFIG.business.defaultCommissionRate <= 0) {\n  CONFIG.business.defaultCommissionRate = 0.1;\n}\nCONFIG.today = todayIn(CONFIG.business.timezone, CONFIG.today);\n\nreturn $input.all().map((item) => ({ json: { ...item.json, config: CONFIG } }));\n"
+        },
+        "id": "1996ec22-86e6-5a0a-afb0-ceb84ccba528",
+        "name": "Config",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          440,
+          0
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "=https://api.notion.com/v1/databases/{{ $('Config').first().json.config.notion.policiesDb }}/query",
+          "authentication": "predefinedCredentialType",
+          "nodeCredentialType": "notionApi",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Notion-Version",
+                "value": "2022-06-28"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={\"page_size\": 100}",
+          "options": {
+            "pagination": {
+              "pagination": {
+                "paginationMode": "updateAParameterInEachRequest",
+                "parameters": {
+                  "parameters": [
+                    {
+                      "type": "body",
+                      "name": "start_cursor",
+                      "value": "={{ $response.body.next_cursor }}"
+                    }
+                  ]
+                },
+                "paginationCompleteWhen": "other",
+                "completeExpression": "={{ !$response.body.has_more }}",
+                "limitPagesFetched": true,
+                "maxRequests": 50,
+                "requestInterval": 350
+              }
+            }
+          }
+        },
+        "id": "13f2a5b4-3d58-56cd-ba88-8e58ea023d89",
+        "name": "Query Policies",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          660,
+          0
+        ],
+        "credentials": {
+          "notionApi": {
+            "id": "__N8N_CRED_NOTION_ID__",
+            "name": "Notion – Broker CRM"
+          }
+        },
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 2000
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "=https://api.notion.com/v1/databases/{{ $('Config').first().json.config.notion.commissionsDb }}/query",
+          "authentication": "predefinedCredentialType",
+          "nodeCredentialType": "notionApi",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Notion-Version",
+                "value": "2022-06-28"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={\"page_size\": 100}",
+          "options": {
+            "pagination": {
+              "pagination": {
+                "paginationMode": "updateAParameterInEachRequest",
+                "parameters": {
+                  "parameters": [
+                    {
+                      "type": "body",
+                      "name": "start_cursor",
+                      "value": "={{ $response.body.next_cursor }}"
+                    }
+                  ]
+                },
+                "paginationCompleteWhen": "other",
+                "completeExpression": "={{ !$response.body.has_more }}",
+                "limitPagesFetched": true,
+                "maxRequests": 50,
+                "requestInterval": 350
+              }
+            }
+          }
+        },
+        "id": "a118ef4c-d264-5c8a-938f-c4278ab4ba23",
+        "name": "Query Commissions",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          880,
+          0
+        ],
+        "credentials": {
+          "notionApi": {
+            "id": "__N8N_CRED_NOTION_ID__",
+            "name": "Notion – Broker CRM"
+          }
+        },
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 2000,
+        "executeOnce": true
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "=https://api.notion.com/v1/databases/{{ $('Config').first().json.config.notion.renewalsDb }}/query",
+          "authentication": "predefinedCredentialType",
+          "nodeCredentialType": "notionApi",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Notion-Version",
+                "value": "2022-06-28"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={\"page_size\": 100}",
+          "options": {
+            "pagination": {
+              "pagination": {
+                "paginationMode": "updateAParameterInEachRequest",
+                "parameters": {
+                  "parameters": [
+                    {
+                      "type": "body",
+                      "name": "start_cursor",
+                      "value": "={{ $response.body.next_cursor }}"
+                    }
+                  ]
+                },
+                "paginationCompleteWhen": "other",
+                "completeExpression": "={{ !$response.body.has_more }}",
+                "limitPagesFetched": true,
+                "maxRequests": 50,
+                "requestInterval": 350
+              }
+            }
+          }
+        },
+        "id": "0dc78aeb-ce40-5c3c-bba3-3a6ca5be7a11",
+        "name": "Query Renewals",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          1100,
+          0
+        ],
+        "credentials": {
+          "notionApi": {
+            "id": "__N8N_CRED_NOTION_ID__",
+            "name": "Notion – Broker CRM"
+          }
+        },
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 2000,
+        "executeOnce": true
+      },
+      {
+        "parameters": {
+          "jsCode": "// ---- shared helpers (prepended to every Code node by n8n/build_workflows.py) ----\nconst LINES_OF_BUSINESS = [\n  'Property All Risks', 'Business Interruption', 'Engineering', 'Liability',\n  'Product Liability', 'Environmental Liability', 'Cyber', 'D&O',\n  'Professional Indemnity', 'Marine', 'Political Violence', 'Event Cancellation',\n  'Trade Credit', 'Other',\n];\nconst LOB_ALIASES = {\n  'par': 'Property All Risks', 'property': 'Property All Risks', 'fire': 'Property All Risks',\n  'bi': 'Business Interruption', 'loss of profits': 'Business Interruption',\n  'car': 'Engineering', 'ear': 'Engineering', 'machinery breakdown': 'Engineering',\n  'contractors all risks': 'Engineering', 'erection all risks': 'Engineering',\n  'gl': 'Liability', 'public liability': 'Liability', 'third party liability': 'Liability',\n  'general liability': 'Liability', 'tpl': 'Liability',\n  'cyber & ransomware': 'Cyber', 'cyber and ransomware': 'Cyber', 'ransomware': 'Cyber',\n  'do': 'D&O', 'd and o': 'D&O', 'directors and officers': 'D&O', 'directors & officers': 'D&O',\n  'pi': 'Professional Indemnity', 'e&o': 'Professional Indemnity', 'errors and omissions': 'Professional Indemnity',\n  'cargo': 'Marine', 'marine cargo': 'Marine', 'marine hull': 'Marine',\n  'pv': 'Political Violence', 'terrorism': 'Political Violence', 'srcc': 'Political Violence',\n  'credit': 'Trade Credit', 'product': 'Product Liability', 'products liability': 'Product Liability',\n  'environmental': 'Environmental Liability', 'pollution': 'Environmental Liability',\n};\n\nfunction normalizeLob(value) {\n  if (value === null || value === undefined) return 'Other';\n  const raw = String(value).trim();\n  if (!raw) return 'Other';\n  const lower = raw.toLowerCase();\n  const exact = LINES_OF_BUSINESS.find((l) => l.toLowerCase() === lower);\n  if (exact) return exact;\n  if (LOB_ALIASES[lower]) return LOB_ALIASES[lower];\n  const partial = LINES_OF_BUSINESS.find((l) => l !== 'Other' && lower.includes(l.toLowerCase()));\n  return partial || 'Other';\n}\n\n// Dates are plain 'YYYY-MM-DD' strings handled in UTC to avoid DST drift.\nfunction todayIn(timeZone, override) {\n  if (override) return String(override).slice(0, 10);\n  const parts = new Intl.DateTimeFormat('en-CA', {\n    timeZone: timeZone || 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',\n  }).format(new Date());\n  return parts; // en-CA formats as YYYY-MM-DD\n}\nfunction isIsoDate(s) { return typeof s === 'string' && /^\\d{4}-\\d{2}-\\d{2}/.test(s) && !isNaN(Date.parse(s.slice(0, 10))); }\nfunction toIsoDate(value) {\n  if (value === null || value === undefined || value === '') return null;\n  const s = String(value).trim();\n  if (isIsoDate(s)) return s.slice(0, 10);\n  const m = s.match(/^(\\d{1,2})[\\/.-](\\d{1,2})[\\/.-](\\d{4})$/); // DD/MM/YYYY (Egyptian convention)\n  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;\n  return null;\n}\nfunction addDays(iso, n) {\n  const d = new Date(iso.slice(0, 10) + 'T00:00:00Z');\n  d.setUTCDate(d.getUTCDate() + n);\n  return d.toISOString().slice(0, 10);\n}\nfunction addYears(iso, n) {\n  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);\n  const out = new Date(Date.UTC(y + n, m - 1, d));\n  if (out.getUTCMonth() !== m - 1) out.setUTCDate(0); // 29 Feb -> 28 Feb\n  return out.toISOString().slice(0, 10);\n}\nfunction daysBetween(fromIso, toIso) {\n  return Math.round((Date.parse(toIso.slice(0, 10) + 'T00:00:00Z') - Date.parse(fromIso.slice(0, 10) + 'T00:00:00Z')) / 86400000);\n}\n\nfunction toNumber(value) {\n  if (value === null || value === undefined || value === '') return null;\n  if (typeof value === 'number') return Number.isFinite(value) ? value : null;\n  const n = Number(String(value).replace(/[,\\s%]/g, ''));\n  return Number.isFinite(n) ? n : null;\n}\nfunction round2(n) { return Math.round((n + Number.EPSILON) * 100) / 100; }\n// Accepts 12.5, \"12.5%\", 0.125 -> returns a fraction (0.125) as Notion \"percent\" expects.\n// Values >= 1 are read as percentages (a 100% brokerage rate is never realistic; \"1\" means 1%).\nfunction toRate(value) {\n  const n = toNumber(value);\n  if (n === null || n <= 0) return null;\n  return n >= 1 ? Math.round(n * 10000) / 1000000 : n;\n}\n\n// ---- Notion property builders ----\nconst N = {\n  title: (s) => ({ title: [{ type: 'text', text: { content: String(s ?? '').slice(0, 2000) } }] }),\n  text: (s) => ({ rich_text: s ? [{ type: 'text', text: { content: String(s).slice(0, 2000) } }] : [] }),\n  number: (n) => ({ number: n === null || n === undefined || Number.isNaN(n) ? null : n }),\n  date: (d) => ({ date: d ? { start: d } : null }),\n  select: (s) => ({ select: s ? { name: String(s).replace(/,/g, ' ').slice(0, 100) } : null }),\n  email: (s) => ({ email: s || null }),\n  phone: (s) => ({ phone_number: s || null }),\n  relation: (ids) => ({ relation: (ids || []).filter(Boolean).map((id) => ({ id })) }),\n};\n\n// ---- Notion property readers (for query results) ----\nfunction readProp(page, name) {\n  const p = page && page.properties && page.properties[name];\n  if (!p) return null;\n  switch (p.type) {\n    case 'title': case 'rich_text':\n      return (p[p.type] || []).map((t) => t.plain_text ?? (t.text && t.text.content) ?? '').join('') || null;\n    case 'number': return p.number;\n    case 'select': return p.select ? p.select.name : null;\n    case 'date': return p.date ? p.date.start : null;\n    case 'relation': return (p.relation || []).map((r) => r.id);\n    case 'email': return p.email;\n    case 'phone_number': return p.phone_number;\n    case 'checkbox': return p.checkbox;\n    default: return null;\n  }\n}\n\n// Flatten one or many Notion query responses (HTTP node with pagination emits one item per page).\nfunction notionResults(items) {\n  const out = [];\n  for (const it of items || []) {\n    const j = it && it.json ? it.json : it;\n    if (j && Array.isArray(j.results)) out.push(...j.results);\n    else if (j && j.body && Array.isArray(j.body.results)) out.push(...j.body.results);\n  }\n  return out;\n}\n\nfunction getConfig() {\n  return $('Config').first().json.config;\n}\n// ---- end shared helpers ----\n\n// ---- node: eos_build.js ----\n// EOS weekly scorecard from Notion data, as JSON and Markdown (+ Notion blocks for the scheduled run).\nconst cfg = getConfig();\nconst trigger = $('Config').first().json;\nconst fromWebhook = !!(trigger.query || trigger.headers);\nconst q = trigger.query || {};\nconst fmtParam = String(q.format || 'json').toLowerCase();\nconst format = ['md', 'markdown'].includes(fmtParam) ? 'markdown' : 'json';\nconst periodDays = Math.min(Math.max(parseInt(q.days, 10) || cfg.eos.periodDays, 1), 366);\nconst today = cfg.today;\nconst from = addDays(today, -(periodDays - 1));\nconst G = cfg.eos.goals;\nconst B = cfg.business;\n\nconst policies = notionResults($('Query Policies').all()).map((p) => ({\n  id: p.id,\n  name: readProp(p, 'Policy Name') || 'Policy',\n  policyNumber: readProp(p, 'Policy Number'),\n  status: readProp(p, 'Status'),\n  renewalStatus: readProp(p, 'Renewal Status'),\n  lineOfBusiness: readProp(p, 'Line of Business'),\n  premium: readProp(p, 'Gross Premium') || 0,\n  currency: readProp(p, 'Currency') || B.defaultCurrency,\n  endDate: readProp(p, 'End Date'),\n  wonDate: readProp(p, 'Won Date'),\n}));\nconst commissions = notionResults($('Query Commissions').all()).map((c) => ({\n  name: readProp(c, 'Name'),\n  policyIds: readProp(c, 'Policy') || [],\n  amount: readProp(c, 'Amount') || 0,\n  currency: readProp(c, 'Currency') || B.defaultCurrency,\n  status: readProp(c, 'Status'),\n  dueDate: readProp(c, 'Due Date'),\n}));\nconst renewals = notionResults($('Query Renewals').all()).map((r) => ({\n  status: readProp(r, 'Status'),\n  expiryDate: readProp(r, 'Expiry Date'),\n}));\n\nfunction sumBy(rows, field) {\n  const out = {};\n  for (const r of rows) out[r.currency] = round2((out[r.currency] || 0) + (Number(r[field]) || 0));\n  return out;\n}\nfunction money(map) {\n  const parts = Object.entries(map).sort().map(([cur, v]) => `${cur} ${v.toLocaleString('en-US', { maximumFractionDigits: 2 })}`);\n  return parts.length ? parts.join(' · ') : '0';\n}\nconst inPeriod = (d) => d && d.slice(0, 10) >= from && d.slice(0, 10) <= today;\n\n// New business won in the period\nconst newBusiness = policies.filter((p) => inPeriod(p.wonDate));\nconst newIds = new Set(newBusiness.map((p) => p.id));\nconst newCommissions = commissions.filter((c) => c.policyIds.some((id) => newIds.has(id)));\n\n// Renewal pipeline\nconst renewalWindow = policies\n  .filter((p) => p.status === 'Active' && p.endDate)\n  .map((p) => ({ ...p, daysToExpiry: daysBetween(today, p.endDate) }))\n  .filter((p) => p.daysToExpiry >= 0 && p.daysToExpiry <= B.renewalWindowDays)\n  .sort((a, b) => a.daysToExpiry - b.daysToExpiry);\nconst urgentNotStarted = renewalWindow.filter(\n  (p) => p.daysToExpiry <= B.renewalUrgentDays && (!p.renewalStatus || p.renewalStatus === 'Not Started'));\n\n// Commissions\nconst outstanding = commissions.filter((c) => c.status === 'Expected' || c.status === 'Invoiced');\nconst overdue = outstanding.filter((c) => c.dueDate && c.dueDate.slice(0, 10) < today);\n\n// Retention: renewals that expired in the last 12 months and were decided\nconst yearAgo = addDays(today, -365);\nconst decided = renewals.filter((r) => r.expiryDate && r.expiryDate >= yearAgo && (r.status === 'Bound' || r.status === 'Lost'));\nconst bound = decided.filter((r) => r.status === 'Bound').length;\nconst retention = decided.length ? round2(bound / decided.length) : null;\n\nfunction measurable(key, label, goalOp, goal, actual, display, goalDisplay) {\n  let status = 'info';\n  if (goalOp && actual === null) status = 'no_data';\n  else if (goalOp === '>=') status = actual >= goal ? 'on_track' : 'off_track';\n  else if (goalOp === '<=') status = actual <= goal ? 'on_track' : 'off_track';\n  const sym = { '>=': '≥', '<=': '≤' }[goalOp];\n  return { key, label, goal: goalOp ? `${sym} ${goalDisplay ?? goal}` : null, actual, display: display ?? String(actual ?? '—'), status };\n}\nconst measurables = [\n  measurable('new_policies', 'New policies bound', '>=', G.newPolicies, newBusiness.length),\n  measurable('new_premium', 'New gross premium', null, null, sumBy(newBusiness, 'premium'), money(sumBy(newBusiness, 'premium'))),\n  measurable('new_commission', 'New commission booked', null, null, sumBy(newCommissions, 'amount'), money(sumBy(newCommissions, 'amount'))),\n  measurable('renewals_due_60', `Renewals due ≤ ${B.renewalWindowDays} days`, null, null, renewalWindow.length),\n  measurable('urgent_renewals_not_started', `Renewals ≤ ${B.renewalUrgentDays} days not started`, '<=', G.renewalsNotStartedUrgent, urgentNotStarted.length),\n  measurable('overdue_commissions', 'Overdue commission receivables', '<=', G.overdueCommissions, overdue.length),\n  measurable('renewal_retention', 'Renewal retention (12 months)', '>=', G.retentionRate, retention,\n    retention === null ? 'no data' : `${Math.round(retention * 100)}%`, `${Math.round(G.retentionRate * 100)}%`),\n];\n\nconst issues = [];\nfor (const m of measurables) if (m.status === 'off_track') issues.push(`Off track: ${m.label} — actual ${m.display}, goal ${m.goal}`);\nfor (const p of urgentNotStarted) issues.push(`Renewal not started: ${p.name} expires ${p.endDate} (${p.daysToExpiry} days)`);\nfor (const c of overdue) issues.push(`Commission overdue: ${c.name} — ${c.currency} ${c.amount.toLocaleString('en-US')} due ${c.dueDate}`);\n\nconst title = periodDays === 7 ? 'EOS Weekly Scorecard' : `EOS Scorecard (${periodDays} days)`;\nconst report = {\n  report: title,\n  generatedAt: new Date().toISOString(),\n  period: { from, to: today, days: periodDays, timezone: B.timezone },\n  measurables,\n  newBusiness: {\n    count: newBusiness.length,\n    premiumByCurrency: sumBy(newBusiness, 'premium'),\n    commissionByCurrency: sumBy(newCommissions, 'amount'),\n    policies: newBusiness.map((p) => ({ name: p.name, policyNumber: p.policyNumber, lineOfBusiness: p.lineOfBusiness, premium: p.premium, currency: p.currency, wonDate: p.wonDate })),\n  },\n  renewals: {\n    dueWithinWindow: renewalWindow.length,\n    urgentNotStarted: urgentNotStarted.length,\n    retentionRate: retention,\n    upcoming: renewalWindow.map((p) => ({ name: p.name, endDate: p.endDate, daysToExpiry: p.daysToExpiry, renewalStatus: p.renewalStatus || 'Not Started', premium: p.premium, currency: p.currency })),\n  },\n  commissions: {\n    outstandingByCurrency: sumBy(outstanding, 'amount'),\n    overdueCount: overdue.length,\n    overdueByCurrency: sumBy(overdue, 'amount'),\n  },\n  issues,\n};\n\n// ---- Markdown ----\nconst icon = { on_track: '✅', off_track: '❌', no_data: '⚪', info: 'ℹ️' };\nconst cell = (s) => String(s ?? '—').replace(/\\|/g, '/');\nconst md = [];\nmd.push(`# ${title} — ${from} to ${today}`);\nmd.push('');\nmd.push('## Scorecard');\nmd.push('');\nmd.push('| Measurable | Goal | Actual | Status |');\nmd.push('|---|---|---|---|');\nfor (const m of measurables) md.push(`| ${cell(m.label)} | ${cell(m.goal)} | ${cell(m.display)} | ${icon[m.status]} ${m.status.replace('_', ' ')} |`);\nmd.push('');\nmd.push(`## New business (${newBusiness.length})`);\nmd.push('');\nif (newBusiness.length) for (const p of newBusiness) md.push(`- ${p.name}${p.policyNumber ? ` (${p.policyNumber})` : ''} — ${p.currency} ${p.premium.toLocaleString('en-US')} — won ${p.wonDate}`);\nelse md.push('- None this period');\nmd.push('');\nmd.push(`## Renewals due in the next ${B.renewalWindowDays} days (${renewalWindow.length})`);\nmd.push('');\nif (renewalWindow.length) for (const p of renewalWindow) md.push(`- ${p.name} — expires ${p.endDate} (${p.daysToExpiry} days) — ${p.renewalStatus || 'Not Started'}`);\nelse md.push('- None');\nmd.push('');\nmd.push('## Commissions');\nmd.push('');\nmd.push(`- Outstanding: ${money(report.commissions.outstandingByCurrency)}`);\nmd.push(`- Overdue: ${overdue.length} (${money(report.commissions.overdueByCurrency)})`);\nmd.push('');\nmd.push(`## Issues (IDS) (${issues.length})`);\nmd.push('');\nif (issues.length) for (const s of issues) md.push(`- ${s}`);\nelse md.push('- No issues');\nconst markdown = md.join('\\n') + '\\n';\n\n// ---- Notion blocks (scheduled run) ----\nfunction rt(s) { return [{ type: 'text', text: { content: String(s).slice(0, 2000) } }]; }\nfunction toBlocks(text) {\n  const lines = text.split('\\n');\n  const blocks = [];\n  for (let i = 0; i < lines.length; i++) {\n    const line = lines[i];\n    if (!line.trim()) continue;\n    if (line.startsWith('|')) {\n      const rows = [];\n      while (i < lines.length && lines[i].startsWith('|')) {\n        if (!/^\\|[-|\\s]+\\|$/.test(lines[i])) rows.push(lines[i].slice(1, -1).split('|').map((c) => c.trim()));\n        i++;\n      }\n      i--;\n      const width = rows[0].length;\n      blocks.push({ object: 'block', type: 'table', table: {\n        table_width: width, has_column_header: true, has_row_header: false,\n        children: rows.map((r) => ({ object: 'block', type: 'table_row', table_row: { cells: r.slice(0, width).map((c) => rt(c)) } })),\n      } });\n    } else if (line.startsWith('### ')) blocks.push({ object: 'block', type: 'heading_3', heading_3: { rich_text: rt(line.slice(4)) } });\n    else if (line.startsWith('## ')) blocks.push({ object: 'block', type: 'heading_2', heading_2: { rich_text: rt(line.slice(3)) } });\n    else if (line.startsWith('# ')) blocks.push({ object: 'block', type: 'heading_1', heading_1: { rich_text: rt(line.slice(2)) } });\n    else if (line.startsWith('- ')) blocks.push({ object: 'block', type: 'bulleted_list_item', bulleted_list_item: { rich_text: rt(line.slice(2)) } });\n    else blocks.push({ object: 'block', type: 'paragraph', paragraph: { rich_text: rt(line) } });\n  }\n  if (blocks.length > 100) {\n    blocks.length = 99;\n    blocks.push({ object: 'block', type: 'paragraph', paragraph: { rich_text: rt('… truncated — request the full report as JSON or Markdown from the webhook.') } });\n  }\n  return blocks;\n}\n\nlet notionPage = null;\nif (!fromWebhook) {\n  if (!cfg.notion.reportsParentPageId) throw new Error('reportsParentPageId is not configured (NOTION_REPORTS_PAGE_ID or NOTION_PARENT_PAGE_ID)');\n  const blocks = toBlocks(markdown);\n  notionPage = {\n    parent: { page_id: cfg.notion.reportsParentPageId },\n    icon: { type: 'emoji', emoji: '📊' },\n    properties: { title: { title: rt(blocks.length && blocks[0].type === 'heading_1' ? markdown.split('\\n')[0].slice(2) : 'EOS Weekly Scorecard') } },\n    children: blocks.filter((b, idx) => !(idx === 0 && b.type === 'heading_1')),\n  };\n}\n\nreturn [{ json: {\n  fromWebhook,\n  format,\n  report,\n  markdown,\n  notionPage,\n  contentType: format === 'markdown' ? 'text/markdown; charset=utf-8' : 'application/json; charset=utf-8',\n  responseBody: format === 'markdown' ? markdown : JSON.stringify(report, null, 2),\n} }];\n"
+        },
+        "id": "028b9752-dad7-59ce-8ec3-3eac2b9ce10a",
+        "name": "Build EOS Report",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          1320,
+          0
+        ]
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            },
+            "conditions": [
+              {
+                "id": "e193c710-0c47-559a-a5da-ed58de072d0b",
+                "leftValue": "={{ $json.fromWebhook }}",
+                "rightValue": "",
+                "operator": {
+                  "type": "boolean",
+                  "operation": "true",
+                  "singleValue": true
+                }
+              }
+            ],
+            "combinator": "and"
+          },
+          "options": {}
+        },
+        "id": "bb548a8c-6195-5e78-892c-d3d28d9ac24c",
+        "name": "From Webhook?",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2,
+        "position": [
+          1540,
+          0
+        ]
+      },
+      {
+        "parameters": {
+          "respondWith": "text",
+          "responseBody": "={{ $json.responseBody }}",
+          "options": {
+            "responseCode": 200,
+            "responseHeaders": {
+              "entries": [
+                {
+                  "name": "Content-Type",
+                  "value": "={{ $json.contentType }}"
+                }
+              ]
+            }
+          }
+        },
+        "id": "9b2d1ebb-b260-53d3-9704-49f275b8b0cf",
+        "name": "Respond",
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1,
+        "position": [
+          1760,
+          0
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "https://api.notion.com/v1/pages",
+          "authentication": "predefinedCredentialType",
+          "nodeCredentialType": "notionApi",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Notion-Version",
+                "value": "2022-06-28"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify($json.notionPage) }}",
+          "options": {}
+        },
+        "id": "203b99cb-6488-525f-aa48-e116678ad43d",
+        "name": "Create Report Page",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          1980,
+          200
+        ],
+        "credentials": {
+          "notionApi": {
+            "id": "__N8N_CRED_NOTION_ID__",
+            "name": "Notion – Broker CRM"
+          }
+        },
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 2000
+      }
+    ],
+    "connections": {
+      "Report Webhook": {
+        "main": [
+          [
+            {
+              "node": "Config",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Weekly Sunday 07:45": {
+        "main": [
+          [
+            {
+              "node": "Config",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Config": {
+        "main": [
+          [
+            {
+              "node": "Query Policies",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Query Policies": {
+        "main": [
+          [
+            {
+              "node": "Query Commissions",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Query Commissions": {
+        "main": [
+          [
+            {
+              "node": "Query Renewals",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Query Renewals": {
+        "main": [
+          [
+            {
+              "node": "Build EOS Report",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Build EOS Report": {
+        "main": [
+          [
+            {
+              "node": "From Webhook?",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "From Webhook?": {
+        "main": [
+          [
+            {
+              "node": "Respond",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Create Report Page",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      }
+    },
+    "settings": {
+      "executionOrder": "v1",
+      "timezone": "Africa/Cairo",
+      "saveDataErrorExecution": "all",
+      "saveDataSuccessExecution": "all",
+      "saveManualExecutions": true,
+      "callerPolicy": "workflowsFromSameOwner"
+    },
+    "pinData": {},
+    "meta": {
+      "templateCredsSetupCompleted": false,
+      "description": "EOS weekly scorecard from Notion. GET /webhook/eos-report?format=json|markdown&days=7 returns it on demand; the Sunday schedule saves it as a Notion page."
+    },
+    "tags": []
+  }
+]

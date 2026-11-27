@@ -1,0 +1,15 @@
+# secrets / local config
+.env
+.env.*
+!.env.example
+
+# generated per environment
+notion/notion_ids.json
+n8n/dist/
+tests/output/
+
+# tooling
+__pycache__/
+*.pyc
+node_modules/
+.DS_Store
