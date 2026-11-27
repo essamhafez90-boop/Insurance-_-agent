@@ -1,0 +1,859 @@
+<title>Risk Desk</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: a broker's working desk — sticky header with sections, a scorecard first, then ledgers and a pipeline board. */
+:root {
+  --bg: #f3f5f7;
+  --surface: #ffffff;
+  --surface-2: #e9edf1;
+  --line: #d5dce3;
+  --fg: #16202b;
+  --muted: #5b6878;
+  --accent: #1d5c8c;
+  --accent-ink: #ffffff;
+  --accent-soft: #dde9f3;
+  --good: #1f7a4d;
+  --good-soft: #dcf0e4;
+  --warn: #9a6200;
+  --warn-soft: #f8ead0;
+  --bad: #b3261e;
+  --bad-soft: #f8dedb;
+  --shadow: 0 1px 2px rgba(22, 32, 43, .06), 0 4px 16px rgba(22, 32, 43, .06);
+  --font: "IBM Plex Sans Arabic", "Segoe UI", Tahoma, system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --r: 10px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f151c; --surface: #17202a; --surface-2: #1f2a36; --line: #2c3946; --fg: #e6ecf2; --muted: #98a6b5;
+    --accent: #6aa9dc; --accent-ink: #0b1620; --accent-soft: #1c3247;
+    --good: #5cc48f; --good-soft: #163327; --warn: #e0aa4a; --warn-soft: #3a2c12; --bad: #f08a80; --bad-soft: #3d1c1a;
+    --shadow: 0 1px 2px rgba(0,0,0,.3), 0 4px 16px rgba(0,0,0,.25);
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0f151c; --surface: #17202a; --surface-2: #1f2a36; --line: #2c3946; --fg: #e6ecf2; --muted: #98a6b5;
+  --accent: #6aa9dc; --accent-ink: #0b1620; --accent-soft: #1c3247;
+  --good: #5cc48f; --good-soft: #163327; --warn: #e0aa4a; --warn-soft: #3a2c12; --bad: #f08a80; --bad-soft: #3d1c1a;
+  --shadow: 0 1px 2px rgba(0,0,0,.3), 0 4px 16px rgba(0,0,0,.25);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--fg); font-family: var(--font); font-size: 15px; line-height: 1.55; }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--surface); }
+button, input, select, textarea { font: inherit; color: inherit; }
+.num, .ltr { direction: ltr; unicode-bidi: isolate; font-variant-numeric: tabular-nums; }
+.num { font-family: var(--mono); font-size: .92em; }
+.wrap { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); max-width: 1240px; margin: 0 auto; }
+
+header.top { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--surface); border-bottom: 1px solid var(--line); }
+.top-row { display: flex; align-items: center; gap: 12px; padding-block: 10px; flex-wrap: wrap; }
+.brand { display: flex; align-items: baseline; gap: 8px; margin-inline-end: auto; }
+.brand b { font-size: 1.15rem; letter-spacing: .01em; }
+.brand span { color: var(--muted); font-size: .85rem; }
+nav.tabs { display: flex; gap: 2px; overflow-x: auto; padding-bottom: 8px; scrollbar-width: thin; }
+nav.tabs a { padding: 6px 12px; border-radius: 999px; color: var(--muted); text-decoration: none; white-space: nowrap; font-weight: 500; }
+nav.tabs a[aria-current="page"] { background: var(--accent-soft); color: var(--accent); }
+nav.tabs a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.me { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: .85rem; }
+.avatar { width: 26px; height: 26px; border-radius: 50%; object-fit: cover; flex: none; background: var(--surface-2); }
+
+.btn { border: 1px solid var(--line); background: var(--surface); padding: 7px 14px; border-radius: 8px; cursor: pointer; font-weight: 500; }
+.btn:hover { border-color: var(--accent); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.btn.danger { color: var(--bad); }
+.btn.small { padding: 3px 10px; font-size: .85rem; }
+.btn[disabled] { opacity: .5; cursor: not-allowed; }
+
+main { padding-block: 20px 48px; display: grid; gap: 20px; }
+h1, h2, h3 { text-wrap: balance; margin: 0; line-height: 1.3; }
+h1 { font-size: 1.35rem; }
+h2 { font-size: 1.05rem; }
+.section-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: space-between; }
+.muted { color: var(--muted); }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 16px; display: grid; gap: 12px; min-width: 0; }
+.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 20px; }
+
+.banner { border-radius: var(--r); padding: 10px 14px; background: var(--warn-soft); color: var(--warn); font-weight: 500; }
+.banner.bad { background: var(--bad-soft); color: var(--bad); }
+
+/* scorecard */
+.score { width: 100%; border-collapse: collapse; }
+.score th, .score td { padding: 10px 8px; border-bottom: 1px solid var(--line); text-align: start; vertical-align: middle; }
+.score th { font-size: .78rem; color: var(--muted); font-weight: 600; letter-spacing: .02em; }
+.score tr:last-child td { border-bottom: 0; }
+.pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 999px; font-size: .8rem; font-weight: 600; white-space: nowrap; }
+.pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.pill.on_track { background: var(--good-soft); color: var(--good); }
+.pill.off_track { background: var(--bad-soft); color: var(--bad); }
+.pill.no_data, .pill.info { background: var(--surface-2); color: var(--muted); }
+.pill.warn { background: var(--warn-soft); color: var(--warn); }
+.issues { margin: 0; padding-inline-start: 18px; display: grid; gap: 6px; }
+
+/* tables */
+.tbl-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
+table.data { width: 100%; border-collapse: collapse; min-width: 640px; }
+table.data th, table.data td { padding: 9px 12px; border-bottom: 1px solid var(--line); text-align: start; white-space: nowrap; }
+table.data th { font-size: .78rem; color: var(--muted); font-weight: 600; background: var(--surface-2); position: sticky; top: 0; }
+table.data tbody tr { cursor: pointer; }
+table.data tbody tr:hover { background: var(--accent-soft); }
+table.data tbody tr:last-child td { border-bottom: 0; }
+td.wrapcell { white-space: normal; min-width: 180px; }
+
+.toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.toolbar input, .toolbar select { border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 6px 10px; min-width: 0; }
+
+/* pipeline board */
+.board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(240px, 1fr); gap: 12px; overflow-x: auto; padding-bottom: 6px; }
+.col { background: var(--surface-2); border-radius: var(--r); padding: 10px; display: grid; gap: 8px; align-content: start; min-height: 120px; }
+.col-head { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; font-weight: 600; font-size: .9rem; }
+.col-head small { color: var(--muted); font-weight: 500; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px; display: grid; gap: 4px; cursor: pointer; box-shadow: var(--shadow); text-align: start; width: 100%; }
+.card:hover { border-color: var(--accent); }
+.card .t { font-weight: 600; }
+.card .meta { display: flex; justify-content: space-between; gap: 8px; font-size: .82rem; color: var(--muted); align-items: center; }
+.tag { font-size: .72rem; padding: 1px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-weight: 600; justify-self: start; }
+.tag.renew { background: var(--warn-soft); color: var(--warn); }
+
+/* empty states */
+.empty { border: 1px dashed var(--line); border-radius: var(--r); padding: 22px; text-align: center; color: var(--muted); display: grid; gap: 10px; justify-items: center; }
+
+/* drawer */
+.overlay { position: fixed; inset: 0; background: rgba(10, 16, 22, .45); z-index: 20; display: flex; justify-content: flex-start; }
+.drawer { background: var(--bg); width: min(560px, 100%); height: 100%; overflow-y: auto; box-shadow: var(--shadow);
+  padding: calc(env(safe-area-inset-top, 0px) + 16px) max(16px, env(safe-area-inset-left, 0px)) calc(env(safe-area-inset-bottom, 0px) + 24px) max(16px, env(safe-area-inset-right, 0px));
+  display: grid; gap: 14px; align-content: start; }
+.drawer-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+form.f { display: grid; gap: 12px; }
+.f-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.f label { display: grid; gap: 4px; font-size: .85rem; color: var(--muted); font-weight: 500; min-width: 0; }
+.f input, .f select, .f textarea { border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 8px 10px; width: 100%; min-width: 0; color: var(--fg); }
+.f textarea { min-height: 70px; resize: vertical; }
+.f .hint { font-size: .78rem; color: var(--muted); }
+.f-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: space-between; }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; font-size: .9rem; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { font-size: .78rem; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--line); }
+.chip.have { background: var(--good-soft); color: var(--good); border-color: transparent; }
+
+#toast { position: fixed; bottom: calc(env(safe-area-inset-bottom, 0px) + 18px); left: 50%; transform: translateX(-50%); z-index: 30;
+  background: var(--fg); color: var(--bg); padding: 10px 16px; border-radius: 10px; box-shadow: var(--shadow); max-width: calc(100% - 32px); font-weight: 500; }
+@media (prefers-reduced-motion: no-preference) { .drawer { animation: slide .18s ease-out; } @keyframes slide { from { transform: translateX(-24px); opacity: .6; } } }
+@media (max-width: 520px) { .brand span { display: none; } table.data { min-width: 560px; } }
+</style>
+
+<div id="app" dir="rtl" lang="ar">
+  <header class="top">
+    <div class="wrap">
+      <div class="top-row">
+        <div class="brand"><b>Risk Desk</b><span>مكتب الوساطة التأمينية</span></div>
+        <div class="me" id="me"></div>
+        <button class="btn primary" id="newDealBtn" type="button">+ صفقة جديدة</button>
+      </div>
+      <nav class="tabs" id="tabs" aria-label="الأقسام">
+        <a href="#dashboard">لوحة المتابعة</a>
+        <a href="#pipeline">الصفقات</a>
+        <a href="#clients">العملاء</a>
+        <a href="#policies">البوالص</a>
+        <a href="#renewals">التجديدات</a>
+        <a href="#commissions">العمولات</a>
+      </nav>
+    </div>
+  </header>
+  <div class="wrap"><main id="view"><div class="empty">جارٍ تحميل البيانات…</div></main></div>
+</div>
+<div id="overlay" class="overlay" hidden></div>
+<div id="toast" hidden></div>
+
+<script>
+"use strict";
+// ---------------------------------------------------------------- constants
+const LOBS = ["Property All Risks", "Business Interruption", "Engineering", "Liability", "Product Liability",
+  "Environmental Liability", "Cyber", "D&O", "Professional Indemnity", "Marine", "Political Violence",
+  "Event Cancellation", "Trade Credit", "Medical", "Motor", "Other"];
+const CURRENCIES = ["EGP", "USD", "EUR"];
+const STAGES = [
+  { k: "lead", l: "عميل محتمل" }, { k: "quote", l: "تسعير" }, { k: "negotiation", l: "تفاوض" },
+  { k: "won", l: "تم التعاقد" }, { k: "lost", l: "خسارة" },
+];
+const STAGE_L = Object.fromEntries(STAGES.map((s) => [s.k, s.l]));
+const POLICY_STATUS = { Active: "سارية", Expired: "منتهية", Cancelled: "ملغاة", Renewed: "جُدّدت" };
+const RENEWAL_STATUS = { NotStarted: "لم يبدأ", InProgress: "جارٍ", Renewed: "تم التجديد", Lost: "لم يُجدَّد" };
+const COMM_STATUS = { Expected: "متوقعة", Invoiced: "صدرت فاتورة", Received: "تم التحصيل", WrittenOff: "مُعدمة" };
+const DEFAULT_SETTINGS = { defaultCommissionRate: 0.10, commissionDueDays: 45, renewalWindowDays: 60, renewalUrgentDays: 30,
+  goalNewPolicies: 2, goalRetention: 0.85 };
+const TZ = "Africa/Cairo";
+
+// ------------------------------------------------------------------- state
+const S = {
+  db: null, user: null, me: null, readOnly: false, downloads: null,
+  clients: new Map(), deals: new Map(), policies: new Map(), commissions: new Map(), renewals: new Map(),
+  settings: { ...DEFAULT_SETTINGS },
+  loaded: new Set(), unreachable: false, noDb: false,
+  filters: { pipelineMine: false, policySearch: "", clientSearch: "" },
+};
+const COLLECTIONS = ["clients", "deals", "policies", "commissions", "renewals"];
+
+// ----------------------------------------------------------------- helpers
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "text") el.textContent = v;
+    else el.setAttribute(k, v === true ? "" : String(v));
+  }
+  for (const kid of kids.flat()) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+function addDays(iso, n) { const d = new Date(iso + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+function addYears(iso, n) {
+  const [y, m, d] = iso.split("-").map(Number);
+  const out = new Date(Date.UTC(y + n, m - 1, d));
+  if (out.getUTCMonth() !== m - 1) out.setUTCDate(0);
+  return out.toISOString().slice(0, 10);
+}
+function daysBetween(a, b) { return Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / 86400000); }
+const isDate = (s) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s);
+const round2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
+function num(v) { if (v === "" || v === null || v === undefined) return null; const n = Number(String(v).replace(/[,\s%]/g, "")); return Number.isFinite(n) ? n : null; }
+function money(n, cur) { return h("span", { class: "num" }, `${cur || ""} ${Number(n || 0).toLocaleString("en-US", { maximumFractionDigits: 0 })}`.trim()); }
+function moneyText(n, cur) { return `${cur} ${Number(n || 0).toLocaleString("en-US", { maximumFractionDigits: 0 })}`; }
+function moneyMap(map) {
+  const parts = Object.entries(map).filter(([, v]) => v).sort();
+  return parts.length ? parts.map(([c, v]) => moneyText(v, c)).join(" · ") : "0";
+}
+function sumBy(rows, field) {
+  const out = {};
+  for (const r of rows) { const c = r.currency || "EGP"; out[c] = round2((out[c] || 0) + (Number(r[field]) || 0)); }
+  return out;
+}
+const pct = (f) => (f === null || f === undefined ? "—" : `${round2(f * 100)}%`);
+function newId(prefix) { return `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`; }
+const byName = (a, b) => (a.name || a.title || "").localeCompare(b.name || b.title || "", "ar");
+function clientName(id) { const c = S.clients.get(id); return c ? c.name : "—"; }
+
+let toastTimer = null;
+function toast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 3800);
+}
+async function write(fn) {
+  if (S.readOnly || !S.db) { toast("ليس لديك صلاحية التعديل في هذه الصفحة."); return false; }
+  try { await fn(); return true; } catch (e) {
+    if (e && e.code === "invalid_argument") { S.readOnly = true; render(); toast("تم رفض التعديل: صلاحيتك هنا للعرض فقط."); }
+    else if (e && e.code === "quota_exceeded") toast("مساحة التخزين ممتلئة. احذف سجلات قديمة ثم حاول مرة أخرى.");
+    else if (e && e.code === "unavailable") toast("الخدمة غير متاحة مؤقتًا. حاول مرة أخرى بعد لحظات.");
+    else toast("تعذّر الحفظ: " + ((e && e.message) || "خطأ غير معروف"));
+    return false;
+  }
+}
+
+// -------------------------------------------------------------- derived data
+function policyView(p) {
+  const t = today();
+  const expired = p.status === "Active" && isDate(p.endDate) && p.endDate < t;
+  return { ...p, effStatus: expired ? "Expired" : p.status, days: isDate(p.endDate) ? daysBetween(t, p.endDate) : null };
+}
+function settings() { return { ...DEFAULT_SETTINGS, ...S.settings }; }
+
+function computeEos(periodDays) {
+  const st = settings();
+  const t = today();
+  const from = addDays(t, -(periodDays - 1));
+  const inPeriod = (d) => isDate(d) && d >= from && d <= t;
+  const policies = [...S.policies.values()].map(policyView);
+  const newBiz = policies.filter((p) => inPeriod(p.wonDate));
+  const newIds = new Set(newBiz.map((p) => p.id));
+  const comms = [...S.commissions.values()];
+  const newComms = comms.filter((c) => newIds.has(c.policyId));
+  const window = policies.filter((p) => p.effStatus === "Active" && p.days !== null && p.days >= 0 && p.days <= st.renewalWindowDays)
+    .sort((a, b) => a.days - b.days);
+  const urgent = window.filter((p) => p.days <= st.renewalUrgentDays && (!p.renewalStatus || p.renewalStatus === "NotStarted"));
+  const outstanding = comms.filter((c) => c.status === "Expected" || c.status === "Invoiced");
+  const overdue = outstanding.filter((c) => isDate(c.dueDate) && c.dueDate < t);
+  const yearAgo = addDays(t, -365);
+  const decided = policies.filter((p) => isDate(p.endDate) && p.endDate >= yearAgo && p.endDate <= addDays(t, st.renewalWindowDays)
+    && (p.renewalStatus === "Renewed" || p.renewalStatus === "Lost"));
+  const retention = decided.length ? round2(decided.filter((p) => p.renewalStatus === "Renewed").length / decided.length) : null;
+  const openDeals = [...S.deals.values()].filter((d) => !["won", "lost"].includes(d.stage));
+
+  const m = (key, label, op, goal, actual, display, goalDisplay) => {
+    let status = "info";
+    if (op && actual === null) status = "no_data";
+    else if (op === ">=") status = actual >= goal ? "on_track" : "off_track";
+    else if (op === "<=") status = actual <= goal ? "on_track" : "off_track";
+    return { key, label, goal: op ? `${op === ">=" ? "≥" : "≤"} ${goalDisplay ?? goal}` : null, actual, display: display ?? String(actual ?? "—"), status };
+  };
+  const measurables = [
+    m("new_policies", "بوالص جديدة تم التعاقد عليها", ">=", st.goalNewPolicies, newBiz.length),
+    m("new_premium", "أقساط جديدة", null, null, sumBy(newBiz, "premium"), moneyMap(sumBy(newBiz, "premium"))),
+    m("new_commission", "عمولات جديدة", null, null, sumBy(newComms, "amount"), moneyMap(sumBy(newComms, "amount"))),
+    m("pipeline", "صفقات مفتوحة في الـ Pipeline", null, null, openDeals.length, openDeals.length ? `${openDeals.length} — ${moneyMap(sumBy(openDeals, "premium"))}` : "0"),
+    m("renewals_due", `تجديدات خلال ${st.renewalWindowDays} يوم`, null, null, window.length),
+    m("urgent_renewals", `تجديدات خلال ${st.renewalUrgentDays} يوم لم تبدأ`, "<=", 0, urgent.length),
+    m("overdue_commissions", "عمولات متأخرة التحصيل", "<=", 0, overdue.length),
+    m("retention", "نسبة الاحتفاظ بالتجديد (12 شهر)", ">=", st.goalRetention, retention,
+      retention === null ? "لا توجد بيانات" : pct(retention), pct(st.goalRetention)),
+  ];
+  const issues = [];
+  for (const x of measurables) if (x.status === "off_track") issues.push(`خارج الهدف: ${x.label} — الفعلي ${x.display}، الهدف ${x.goal}`);
+  for (const p of urgent) issues.push(`تجديد لم يبدأ: ${p.name} ينتهي ${p.endDate} (${p.days} يوم)`);
+  for (const c of overdue) issues.push(`عمولة متأخرة: ${c.name} — ${moneyText(c.amount, c.currency)} مستحقة ${c.dueDate}`);
+  const title = periodDays === 7 ? "EOS Weekly Scorecard" : `EOS Scorecard (${periodDays} days)`;
+  return {
+    report: title, generatedAt: new Date().toISOString(),
+    period: { from, to: t, days: periodDays, timezone: TZ },
+    measurables,
+    newBusiness: { count: newBiz.length, premiumByCurrency: sumBy(newBiz, "premium"), commissionByCurrency: sumBy(newComms, "amount"),
+      policies: newBiz.map((p) => ({ name: p.name, policyNumber: p.policyNumber || null, lineOfBusiness: p.lob, premium: p.premium, currency: p.currency, wonDate: p.wonDate })) },
+    renewals: { dueWithinWindow: window.length, urgentNotStarted: urgent.length, retentionRate: retention,
+      upcoming: window.map((p) => ({ name: p.name, endDate: p.endDate, daysToExpiry: p.days, renewalStatus: p.renewalStatus || "NotStarted", premium: p.premium, currency: p.currency })) },
+    commissions: { outstandingByCurrency: sumBy(outstanding, "amount"), overdueCount: overdue.length, overdueByCurrency: sumBy(overdue, "amount") },
+    issues,
+  };
+}
+function eosMarkdown(r) {
+  const icon = { on_track: "✅ on track", off_track: "❌ off track", no_data: "⚪ no data", info: "ℹ️ info" };
+  const cell = (s) => String(s ?? "—").replace(/\|/g, "/");
+  const L = [`# ${r.report} — ${r.period.from} to ${r.period.to}`, "", "## Scorecard", "", "| Measurable | Goal | Actual | Status |", "|---|---|---|---|"];
+  for (const m of r.measurables) L.push(`| ${cell(m.label)} | ${cell(m.goal)} | ${cell(m.display)} | ${icon[m.status]} |`);
+  L.push("", `## New business (${r.newBusiness.count})`, "");
+  if (r.newBusiness.policies.length) for (const p of r.newBusiness.policies) L.push(`- ${p.name}${p.policyNumber ? ` (${p.policyNumber})` : ""} — ${moneyText(p.premium, p.currency)} — won ${p.wonDate}`);
+  else L.push("- None this period");
+  L.push("", `## Renewals due (${r.renewals.dueWithinWindow})`, "");
+  if (r.renewals.upcoming.length) for (const p of r.renewals.upcoming) L.push(`- ${p.name} — expires ${p.endDate} (${p.daysToExpiry} days) — ${p.renewalStatus}`);
+  else L.push("- None");
+  L.push("", "## Commissions", "", `- Outstanding: ${moneyMap(r.commissions.outstandingByCurrency)}`, `- Overdue: ${r.commissions.overdueCount} (${moneyMap(r.commissions.overdueByCurrency)})`);
+  L.push("", `## Issues (IDS) (${r.issues.length})`, "");
+  if (r.issues.length) for (const s of r.issues) L.push(`- ${s}`); else L.push("- No issues");
+  return L.join("\n") + "\n";
+}
+
+// ---------------------------------------------------------- business logic
+// Won: client -> policy -> commission. Fixed ids (pol_<deal>, com_<deal>) make a repeat a no-op.
+async function processWon(dealId) {
+  const db = S.db; const st = settings();
+  const deal = { ...S.deals.get(dealId) };
+  const created = { client: false, policy: false, commission: false };
+  let clientId = deal.clientId;
+  if (!clientId || !S.clients.has(clientId)) {
+    const nm = (deal.newClientName || deal.title || "عميل").trim();
+    const match = [...S.clients.values()].find((c) => c.name.trim().toLowerCase() === nm.toLowerCase());
+    if (match) clientId = match.id;
+    else {
+      clientId = newId("cli");
+      await db.doc("clients/" + clientId).set({ name: nm, industry: "", contactName: "", email: "", phone: "", status: "Active",
+        createdAt: new Date().toISOString(), createdBy: S.me.id || null });
+      created.client = true;
+    }
+    await db.doc("deals/" + dealId).update({ clientId, newClientName: null });
+  } else if (S.clients.get(clientId).status === "Prospect") {
+    await db.doc("clients/" + clientId).update({ status: "Active" });
+  }
+  const start = isDate(deal.startDate) ? deal.startDate : today();
+  const end = isDate(deal.endDate) && deal.endDate > start ? deal.endDate : addDays(addYears(start, 1), -1);
+  const rate = deal.commissionRate ?? st.defaultCommissionRate;
+  const premium = Number(deal.premium) || 0;
+  const cname = clientName(clientId) !== "—" ? clientName(clientId) : (deal.newClientName || deal.title);
+  const policyId = "pol_" + dealId;
+  const pRef = db.doc("policies/" + policyId);
+  if (!(await pRef.get()).exists) {
+    await pRef.set({ dealId, clientId, name: `${cname} – ${deal.lob} – ${start.slice(0, 4)}`, policyNumber: deal.policyNumber || "",
+      lob: deal.lob, insurer: deal.insurer || "", currency: deal.currency, premium, sumInsured: num(deal.sumInsured),
+      commissionRate: rate, startDate: start, endDate: end, wonDate: deal.wonDate || today(), status: "Active",
+      renewalStatus: "NotStarted", ownerId: deal.ownerId || S.me.id || null, renewalOf: deal.renewalOf || null,
+      createdAt: new Date().toISOString() });
+    created.policy = true;
+  }
+  const cRef = db.doc("commissions/com_" + dealId);
+  if (!(await cRef.get()).exists) {
+    await cRef.set({ dealId, policyId, clientId, name: `عمولة – ${cname} – ${deal.lob} – ${start.slice(0, 4)}`,
+      currency: deal.currency, premium, rate, amount: round2(premium * rate), dueDate: addDays(start, st.commissionDueDays),
+      status: "Expected", createdAt: new Date().toISOString() });
+    created.commission = true;
+  }
+  if (deal.kind === "renewal" && deal.renewalOf && S.policies.has(deal.renewalOf)) {
+    await db.doc("policies/" + deal.renewalOf).update({ status: "Renewed", renewalStatus: "Renewed" });
+    if (deal.renewalKey && S.renewals.has(deal.renewalKey)) await db.doc("renewals/" + deal.renewalKey).update({ status: "Bound" });
+  }
+  return created;
+}
+async function processLost(dealId) {
+  const deal = S.deals.get(dealId);
+  if (deal && deal.kind === "renewal" && deal.renewalOf && S.policies.has(deal.renewalOf)) {
+    await S.db.doc("policies/" + deal.renewalOf).update({ renewalStatus: "Lost" });
+    if (deal.renewalKey && S.renewals.has(deal.renewalKey)) await S.db.doc("renewals/" + deal.renewalKey).update({ status: "Lost" });
+  }
+}
+
+// Renewals: every active policy ending within the window gets one renewal record + one renewal deal.
+// The key (policy id + end date) is the document id, and a short lease keeps two open pages from doing it at once.
+let renewalJobBusy = false;
+const allLoaded = () => COLLECTIONS.every((c) => S.loaded.has(c));
+async function runRenewalJob() {
+  if (renewalJobBusy || S.readOnly || !S.db || !allLoaded() || !S.loaded.has("settings")) return;
+  const st = settings(); const t = today();
+  const due = [...S.policies.values()].filter((p) => p.status === "Active" && isDate(p.endDate)
+    && (!p.renewalStatus || p.renewalStatus === "NotStarted")
+    && daysBetween(t, p.endDate) >= 0 && daysBetween(t, p.endDate) <= st.renewalWindowDays
+    && !S.renewals.has(`ren_${p.id}_${p.endDate}`));
+  if (!due.length) return;
+  renewalJobBusy = true;
+  let made = 0;
+  try { await write(async () => {
+    const lease = await S.db.doc("system/renewal-job").acquire({ holder: S.me.id || newId("tab"), ttlMs: 60000 });
+    if (!lease.acquired) return;
+    for (const p of due) {
+      const key = `ren_${p.id}_${p.endDate}`;
+      const rRef = S.db.doc("renewals/" + key);
+      if ((await rRef.get()).exists) continue;
+      const dealId = `rdl_${p.id}_${p.endDate}`;
+      const start = addDays(p.endDate, 1);
+      await S.db.doc("deals/" + dealId).set({
+        title: `تجديد – ${p.name}`, kind: "renewal", renewalOf: p.id, renewalKey: key, stage: "lead",
+        clientId: p.clientId || null, newClientName: null, lob: p.lob, insurer: p.insurer || "", currency: p.currency,
+        premium: p.premium || 0, sumInsured: p.sumInsured ?? null, commissionRate: p.commissionRate ?? null,
+        startDate: start, endDate: addDays(addYears(start, 1), -1), policyNumber: "", notes: "",
+        ownerId: p.ownerId || S.me.id || null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      });
+      await rRef.set({ policyId: p.id, clientId: p.clientId || null, expiryDate: p.endDate, daysAtCreation: daysBetween(t, p.endDate),
+        premium: p.premium || 0, currency: p.currency, dealId, status: "Open", createdAt: new Date().toISOString() });
+      await S.db.doc("policies/" + p.id).update({ renewalStatus: "InProgress" });
+      made++;
+    }
+  }); } finally { renewalJobBusy = false; }
+  if (made) toast(`تم فتح ${made} ملف تجديد تلقائيًا (البوالص التي تنتهي خلال ${st.renewalWindowDays} يوم).`);
+}
+
+// ------------------------------------------------------------------ drawer
+function openDrawer(title, body) {
+  const ov = document.getElementById("overlay");
+  ov.replaceChildren(h("div", { class: "drawer", role: "dialog", "aria-modal": "true", "aria-label": title, onclick: (e) => e.stopPropagation() },
+    h("div", { class: "drawer-head" }, h("h2", { text: title }), h("button", { class: "btn small", type: "button", onclick: closeDrawer }, "إغلاق")),
+    body));
+  ov.hidden = false;
+  ov.onclick = closeDrawer;
+  const first = ov.querySelector("input, select, textarea");
+  if (first) first.focus();
+}
+function closeDrawer() { const ov = document.getElementById("overlay"); ov.hidden = true; ov.replaceChildren(); }
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
+
+function field(label, input, hint) { return h("label", {}, label, input, hint ? h("span", { class: "hint", text: hint }) : null); }
+function select(id, options, value) {
+  return h("select", { id, name: id }, options.map(([v, l]) => h("option", { value: v, selected: String(v) === String(value ?? "") }, l)));
+}
+
+function dealForm(dealId) {
+  const st = settings();
+  const d = dealId ? S.deals.get(dealId) : { stage: "lead", currency: "EGP", lob: "Property All Risks", kind: "new" };
+  const clients = [...S.clients.values()].sort(byName);
+  const ro = S.readOnly;
+  const f = h("form", { class: "f", id: "dealForm" },
+    field("اسم الصفقة", h("input", { id: "d_title", required: true, value: d.title || "", placeholder: "مثال: مصنع الدلتا – Property 2027" })),
+    h("div", { class: "f-row" },
+      field("العميل", select("d_client", [["", "— عميل جديد —"], ...clients.map((c) => [c.id, c.name])], d.clientId)),
+      field("اسم العميل الجديد", h("input", { id: "d_newClient", value: d.newClientName || "" }), "يُستخدم فقط لو اخترت «عميل جديد»")),
+    h("div", { class: "f-row" },
+      field("الفرع", select("d_lob", LOBS.map((l) => [l, l]), d.lob)),
+      field("شركة التأمين", h("input", { id: "d_insurer", value: d.insurer || "" }))),
+    h("div", { class: "f-row" },
+      field("القسط", h("input", { id: "d_premium", inputmode: "decimal", value: d.premium ?? "", class: "ltr" })),
+      field("العملة", select("d_currency", CURRENCIES.map((c) => [c, c]), d.currency)),
+      field("نسبة العمولة %", h("input", { id: "d_rate", inputmode: "decimal", class: "ltr",
+        value: d.commissionRate != null ? round2(d.commissionRate * 100) : "", placeholder: String(round2(st.defaultCommissionRate * 100)) }))),
+    h("div", { class: "f-row" },
+      field("مبلغ التأمين", h("input", { id: "d_sum", inputmode: "decimal", value: d.sumInsured ?? "", class: "ltr" })),
+      field("رقم البوليصة", h("input", { id: "d_polno", value: d.policyNumber || "", class: "ltr" }))),
+    h("div", { class: "f-row" },
+      field("بداية التغطية", h("input", { id: "d_start", type: "date", value: d.startDate || "" })),
+      field("نهاية التغطية", h("input", { id: "d_end", type: "date", value: d.endDate || "" }), "لو فاضية: سنة كاملة من البداية")),
+    field("المرحلة", select("d_stage", STAGES.map((s) => [s.k, s.l]), d.stage)),
+    field("ملاحظات (التعرضات، شروط مهمة، استثناءات)", h("textarea", { id: "d_notes" }, d.notes || "")),
+    h("div", { class: "f-actions" },
+      h("button", { class: "btn primary", type: "submit", disabled: ro }, dealId ? "حفظ" : "إضافة الصفقة"),
+      dealId && !ro ? h("button", { class: "btn danger", type: "button", onclick: () => deleteDeal(dealId) }, "حذف الصفقة") : null),
+  );
+  f.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const v = (id) => f.querySelector("#" + id).value.trim();
+    const rateIn = num(v("d_rate"));
+    const data = {
+      title: v("d_title"), clientId: v("d_client") || null, newClientName: v("d_client") ? null : (v("d_newClient") || null),
+      lob: v("d_lob"), insurer: v("d_insurer"), premium: num(v("d_premium")) ?? 0, currency: v("d_currency"),
+      commissionRate: rateIn === null ? null : (rateIn >= 1 ? rateIn / 100 : rateIn), sumInsured: num(v("d_sum")),
+      policyNumber: v("d_polno"), startDate: v("d_start") || null, endDate: v("d_end") || null, stage: v("d_stage"),
+      notes: v("d_notes"), updatedAt: new Date().toISOString(),
+    };
+    if (!data.title) { toast("اكتب اسم الصفقة."); return; }
+    if (!data.clientId && !data.newClientName) { toast("اختر عميلًا أو اكتب اسم العميل الجديد."); return; }
+    if (data.startDate && data.endDate && data.endDate <= data.startDate) { toast("تاريخ النهاية لازم يكون بعد البداية."); return; }
+    const id = dealId || newId("deal");
+    const prevStage = dealId ? S.deals.get(dealId).stage : null;
+    if (data.stage === "won" && prevStage !== "won") data.wonDate = today();
+    const ok = await write(async () => {
+      if (dealId) await S.db.doc("deals/" + id).update(data);
+      else await S.db.doc("deals/" + id).set({ ...data, kind: "new", renewalOf: null, ownerId: S.me.id || null, createdAt: new Date().toISOString() });
+      S.deals.set(id, { id, ...(S.deals.get(id) || {}), ...data });
+      if (data.stage === "won" && prevStage !== "won") {
+        const c = await processWon(id);
+        toast(`تم التعاقد ✔ ${c.client ? "عميل جديد، " : ""}${c.policy ? "بوليصة، " : ""}${c.commission ? "عمولة متوقعة" : "السجلات موجودة بالفعل"}`);
+      } else if (data.stage === "lost" && prevStage !== "lost") {
+        await processLost(id); toast("تم تسجيل الصفقة كخسارة.");
+      } else toast("تم الحفظ.");
+    });
+    if (ok) closeDrawer();
+  });
+  return f;
+}
+function confirmBox(text, label, action) {
+  return h("div", { class: "panel" }, h("p", { text, style: "margin:0" }),
+    h("div", { class: "f-actions" }, h("button", { class: "btn danger", type: "button", onclick: action }, label),
+      h("button", { class: "btn", type: "button", onclick: closeDrawer }, "إلغاء")));
+}
+function deleteDeal(id) {
+  const d = S.deals.get(id);
+  openDrawer("حذف صفقة", confirmBox(`حذف «${d.title}»؟ البوالص والعمولات المرتبطة بها لا تُحذف.`, "حذف نهائي", async () => {
+    if (await write(() => S.db.doc("deals/" + id).delete())) { closeDrawer(); toast("تم حذف الصفقة."); }
+  }));
+}
+
+function clientForm(clientId) {
+  const c = clientId ? S.clients.get(clientId) : { status: "Prospect" };
+  const f = h("form", { class: "f" },
+    field("اسم الشركة / العميل", h("input", { id: "c_name", required: true, value: c.name || "" })),
+    field("النشاط (Business model / occupancy)", h("input", { id: "c_industry", value: c.industry || "" })),
+    h("div", { class: "f-row" },
+      field("مسؤول التواصل", h("input", { id: "c_contact", value: c.contactName || "" })),
+      field("الحالة", select("c_status", [["Prospect", "عميل محتمل"], ["Active", "عميل حالي"], ["Lapsed", "توقف"]], c.status))),
+    h("div", { class: "f-row" },
+      field("البريد", h("input", { id: "c_email", type: "email", value: c.email || "", class: "ltr" })),
+      field("الهاتف", h("input", { id: "c_phone", value: c.phone || "", class: "ltr" }))),
+    field("ملاحظات المخاطر (أصول، إيرادات، عقود، سيناريوهات خسارة كبرى)", h("textarea", { id: "c_notes" }, c.riskNotes || "")),
+    h("div", { class: "f-actions" }, h("button", { class: "btn primary", type: "submit", disabled: S.readOnly }, clientId ? "حفظ" : "إضافة العميل")));
+  f.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const v = (id) => f.querySelector("#" + id).value.trim();
+    const data = { name: v("c_name"), industry: v("c_industry"), contactName: v("c_contact"), status: v("c_status"),
+      email: v("c_email"), phone: v("c_phone"), riskNotes: v("c_notes") };
+    if (!data.name) { toast("اكتب اسم العميل."); return; }
+    const id = clientId || newId("cli");
+    const ok = await write(() => clientId ? S.db.doc("clients/" + id).update(data)
+      : S.db.doc("clients/" + id).set({ ...data, createdAt: new Date().toISOString(), createdBy: S.me.id || null }));
+    if (ok) { closeDrawer(); toast("تم الحفظ."); }
+  });
+  return f;
+}
+function showClient(id) {
+  const c = S.clients.get(id);
+  const pols = [...S.policies.values()].filter((p) => p.clientId === id).map(policyView);
+  const active = pols.filter((p) => p.effStatus === "Active");
+  const have = new Set(active.map((p) => p.lob));
+  const gaps = ["Property All Risks", "Business Interruption", "Liability", "Cyber", "D&O", "Engineering", "Marine", "Political Violence", "Trade Credit", "Product Liability", "Environmental Liability", "Professional Indemnity"];
+  openDrawer(c.name, h("div", { style: "display:grid;gap:14px" },
+    h("dl", { class: "kv" },
+      h("dt", {}, "النشاط"), h("dd", { text: c.industry || "—" }),
+      h("dt", {}, "التواصل"), h("dd", { text: [c.contactName, c.email, c.phone].filter(Boolean).join(" · ") || "—" }),
+      h("dt", {}, "بوالص سارية"), h("dd", {}, String(active.length)),
+      h("dt", {}, "أقساط سارية"), h("dd", {}, moneyMap(sumBy(active, "premium")))),
+    c.riskNotes ? h("div", { class: "panel" }, h("h3", { text: "ملاحظات المخاطر" }), h("p", { text: c.riskNotes, style: "margin:0;white-space:pre-wrap" })) : null,
+    h("div", { class: "panel" }, h("h3", { text: "خريطة التغطية" }),
+      h("p", { class: "muted", style: "margin:0;font-size:.85rem", text: "الأخضر مغطّى ببوليصة سارية. الباقي فرص أو ثغرات تستحق النقاش مع العميل." }),
+      h("div", { class: "chips" }, gaps.map((l) => h("span", { class: "chip" + (have.has(l) ? " have" : ""), text: l })))),
+    h("div", { class: "panel" }, h("h3", { text: "البوالص" }),
+      pols.length ? pols.map((p) => h("button", { class: "card", type: "button", onclick: () => showPolicy(p.id) },
+        h("span", { class: "t", text: p.name }),
+        h("span", { class: "meta" }, h("span", { text: `${POLICY_STATUS[p.effStatus] || p.effStatus} · ينتهي ${p.endDate}` }), money(p.premium, p.currency))))
+        : h("p", { class: "muted", style: "margin:0", text: "لا توجد بوالص بعد." })),
+    h("div", { class: "f-actions" }, h("button", { class: "btn", type: "button", disabled: S.readOnly, onclick: () => openDrawer("تعديل العميل", clientForm(id)) }, "تعديل بيانات العميل"))));
+}
+function showPolicy(id) {
+  const p = policyView(S.policies.get(id));
+  const comm = [...S.commissions.values()].find((c) => c.policyId === id);
+  const f = h("form", { class: "f" },
+    h("div", { class: "f-row" },
+      field("رقم البوليصة", h("input", { id: "p_no", value: p.policyNumber || "", class: "ltr" })),
+      field("شركة التأمين", h("input", { id: "p_ins", value: p.insurer || "" }))),
+    h("div", { class: "f-row" },
+      field("الحالة", select("p_status", Object.entries(POLICY_STATUS), p.status)),
+      field("حالة التجديد", select("p_rstatus", Object.entries(RENEWAL_STATUS), p.renewalStatus || "NotStarted"))),
+    h("div", { class: "f-row" },
+      field("بداية التغطية", h("input", { id: "p_start", type: "date", value: p.startDate || "" })),
+      field("نهاية التغطية", h("input", { id: "p_end", type: "date", value: p.endDate || "" }))),
+    h("div", { class: "f-actions" }, h("button", { class: "btn primary", type: "submit", disabled: S.readOnly }, "حفظ")));
+  f.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const v = (k) => f.querySelector("#" + k).value.trim();
+    const data = { policyNumber: v("p_no"), insurer: v("p_ins"), status: v("p_status"), renewalStatus: v("p_rstatus"), startDate: v("p_start"), endDate: v("p_end") };
+    if (!isDate(data.startDate) || !isDate(data.endDate) || data.endDate <= data.startDate) { toast("راجع تواريخ التغطية."); return; }
+    if (await write(() => S.db.doc("policies/" + id).update(data))) { closeDrawer(); toast("تم الحفظ."); }
+  });
+  openDrawer(p.name, h("div", { style: "display:grid;gap:14px" },
+    h("dl", { class: "kv" },
+      h("dt", {}, "العميل"), h("dd", {}, h("a", { href: "#clients", onclick: (e) => { e.preventDefault(); showClient(p.clientId); } }, clientName(p.clientId))),
+      h("dt", {}, "الفرع"), h("dd", { text: p.lob }),
+      h("dt", {}, "القسط"), h("dd", {}, money(p.premium, p.currency)),
+      h("dt", {}, "مبلغ التأمين"), h("dd", {}, p.sumInsured ? money(p.sumInsured, p.currency) : "—"),
+      h("dt", {}, "نسبة العمولة"), h("dd", { class: "num" }, pct(p.commissionRate)),
+      h("dt", {}, "العمولة"), h("dd", {}, comm ? h("span", {}, money(comm.amount, comm.currency), ` · ${COMM_STATUS[comm.status] || comm.status}`) : "—"),
+      h("dt", {}, "المتبقي على الانتهاء"), h("dd", { text: p.days === null ? "—" : p.days >= 0 ? `${p.days} يوم` : `انتهت منذ ${-p.days} يوم` })),
+    f));
+}
+
+// ------------------------------------------------------------------- views
+function emptyState(text, actionLabel, action) {
+  return h("div", { class: "empty" }, h("span", { text }), actionLabel && !S.readOnly ? h("button", { class: "btn primary", type: "button", onclick: action }, actionLabel) : null);
+}
+function table(headers, rows, onRow) {
+  return h("div", { class: "tbl-wrap" }, h("table", { class: "data" },
+    h("thead", {}, h("tr", {}, headers.map((x) => h("th", { scope: "col", text: x })))),
+    h("tbody", {}, rows.map((r) => h("tr", { tabindex: "0", onclick: () => onRow(r.id), onkeydown: (e) => { if (e.key === "Enter") onRow(r.id); } },
+      r.cells.map((c, i) => h("td", { class: i === 0 ? "wrapcell" : null }, c)))))));
+}
+
+let eosDays = 7;
+function viewDashboard() {
+  const r = computeEos(eosDays);
+  const st = settings();
+  const nothing = !S.deals.size && !S.policies.size && !S.clients.size;
+  const exportJson = () => saveFile(`eos-scorecard-${r.period.to}.json`, JSON.stringify(r, null, 2));
+  const exportMd = () => saveFile(`eos-scorecard-${r.period.to}.md`, eosMarkdown(r));
+  return [
+    h("div", { class: "section-head" },
+      h("div", {}, h("h1", { text: "لوحة المتابعة — EOS Scorecard" }),
+        h("span", { class: "muted", text: `الفترة ${r.period.from} إلى ${r.period.to} · توقيت القاهرة` })),
+      h("div", { class: "toolbar" },
+        select("eosDays", [[7, "آخر 7 أيام"], [30, "آخر 30 يوم"], [90, "آخر 90 يوم"]], eosDays),
+        h("button", { class: "btn", type: "button", onclick: exportMd }, "تنزيل Markdown"),
+        h("button", { class: "btn", type: "button", onclick: exportJson }, "تنزيل JSON"),
+        h("button", { class: "btn", type: "button", onclick: () => copyText(eosMarkdown(r)) }, "نسخ التقرير"))),
+    nothing ? emptyState("السيستم فاضي. ابدأ بإضافة أول صفقة؛ لما تتحول لـ «تم التعاقد» يتعمل العميل والبوليصة والعمولة تلقائيًا.", "+ أول صفقة", () => openDrawer("صفقة جديدة", dealForm(null))) : null,
+    h("div", { class: "panel" }, h("div", { class: "tbl-wrap", style: "border:0" }, h("table", { class: "score" },
+      h("thead", {}, h("tr", {}, ["المؤشر", "الهدف", "الفعلي", "الحالة"].map((x) => h("th", { scope: "col", text: x })))),
+      h("tbody", {}, r.measurables.map((m) => h("tr", {},
+        h("td", { text: m.label }), h("td", { class: "num", text: m.goal || "—" }), h("td", { class: "num", text: m.display }),
+        h("td", {}, h("span", { class: "pill " + m.status, text: { on_track: "في الهدف", off_track: "خارج الهدف", no_data: "لا بيانات", info: "للمتابعة" }[m.status] })))))))),
+    h("div", { class: "grid-2" },
+      h("div", { class: "panel" }, h("h2", { text: `المشاكل (IDS) — ${r.issues.length}` }),
+        r.issues.length ? h("ul", { class: "issues" }, r.issues.map((s) => h("li", { text: s }))) : h("p", { class: "muted", style: "margin:0", text: "لا توجد مشاكل مفتوحة." })),
+      h("div", { class: "panel" }, h("h2", { text: `تجديدات خلال ${st.renewalWindowDays} يوم — ${r.renewals.dueWithinWindow}` }),
+        r.renewals.upcoming.length ? r.renewals.upcoming.slice(0, 8).map((p) => h("div", { class: "card", style: "cursor:default" },
+          h("span", { class: "t", text: p.name }),
+          h("span", { class: "meta" }, h("span", { text: `${p.endDate} · ${RENEWAL_STATUS[p.renewalStatus] || p.renewalStatus}` }),
+            h("span", { class: "pill " + (p.daysToExpiry <= st.renewalUrgentDays ? "warn" : "info"), text: `${p.daysToExpiry} يوم` }))))
+          : h("p", { class: "muted", style: "margin:0", text: "لا توجد بوالص تنتهي قريبًا." }))),
+    settingsPanel(),
+  ];
+}
+function settingsPanel() {
+  const st = settings();
+  const f = h("form", { class: "f" },
+    h("div", { class: "f-row" },
+      field("نسبة العمولة الافتراضية %", h("input", { id: "s_rate", class: "ltr", inputmode: "decimal", value: round2(st.defaultCommissionRate * 100) })),
+      field("استحقاق العمولة بعد (يوم)", h("input", { id: "s_due", class: "ltr", inputmode: "numeric", value: st.commissionDueDays })),
+      field("نافذة التجديد (يوم)", h("input", { id: "s_window", class: "ltr", inputmode: "numeric", value: st.renewalWindowDays })),
+      field("هدف البوالص الجديدة في الأسبوع", h("input", { id: "s_goal", class: "ltr", inputmode: "numeric", value: st.goalNewPolicies })),
+      field("هدف الاحتفاظ %", h("input", { id: "s_ret", class: "ltr", inputmode: "decimal", value: round2(st.goalRetention * 100) }))),
+    h("div", { class: "f-actions" }, h("button", { class: "btn", type: "submit", disabled: S.readOnly }, "حفظ الإعدادات")));
+  f.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const g = (k) => num(f.querySelector("#" + k).value);
+    const data = { defaultCommissionRate: (g("s_rate") ?? 10) / 100, commissionDueDays: Math.max(0, Math.round(g("s_due") ?? 45)),
+      renewalWindowDays: Math.min(180, Math.max(15, Math.round(g("s_window") ?? 60))), renewalUrgentDays: 30,
+      goalNewPolicies: Math.max(0, Math.round(g("s_goal") ?? 2)), goalRetention: Math.min(1, (g("s_ret") ?? 85) / 100) };
+    if (await write(() => S.db.doc("settings/main").set(data))) toast("تم حفظ الإعدادات.");
+  });
+  return h("details", { class: "panel" }, h("summary", { style: "cursor:pointer;font-weight:600" }, "الإعدادات والأهداف"), f);
+}
+
+function viewPipeline() {
+  const deals = [...S.deals.values()].filter((d) => !S.filters.pipelineMine || d.ownerId === S.me.id)
+    .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+  const ownerIds = [...new Set(deals.map((d) => d.ownerId).filter(Boolean))];
+  const head = h("div", { class: "section-head" }, h("h1", { text: "الصفقات" }),
+    h("div", { class: "toolbar" },
+      h("label", { class: "muted", style: "display:flex;gap:6px;align-items:center" },
+        h("input", { type: "checkbox", id: "mine", checked: S.filters.pipelineMine, onchange: (e) => { S.filters.pipelineMine = e.target.checked; render(); } }), "صفقاتي فقط")));
+  if (!S.deals.size) return [head, emptyState("لا توجد صفقات بعد. أضف صفقة وحرّكها بين المراحل؛ عند «تم التعاقد» تُسجَّل البوليصة والعمولة.", "+ صفقة جديدة", () => openDrawer("صفقة جديدة", dealForm(null)))];
+  const board = h("div", { class: "board" }, STAGES.map((s) => {
+    const items = deals.filter((d) => d.stage === s.k);
+    return h("section", { class: "col", "aria-label": s.l },
+      h("div", { class: "col-head" }, h("span", { text: s.l }), h("small", { text: `${items.length} · ${moneyMap(sumBy(items, "premium"))}` })),
+      items.map((d) => h("button", { class: "card", type: "button", onclick: () => openDrawer(d.title, dealForm(d.id)) },
+        d.kind === "renewal" ? h("span", { class: "tag renew", text: "تجديد" }) : null,
+        h("span", { class: "t", text: d.title }),
+        h("span", { class: "meta" }, h("span", { text: d.clientId ? clientName(d.clientId) : (d.newClientName || "—") }), money(d.premium, d.currency)),
+        h("span", { class: "meta" }, h("span", { text: d.lob }), h("img", { class: "avatar", alt: "", "data-owner": d.ownerId || "" })))));
+  }));
+  resolveAvatars(board, ownerIds);
+  return [head, board];
+}
+async function resolveAvatars(root, ids) {
+  if (!S.user || !ids.length) return;
+  const ps = await S.user.profiles(ids);
+  for (const img of root.querySelectorAll("img[data-owner]")) {
+    const p = ps[img.dataset.owner];
+    if (p) { img.src = p.avatarUrl; img.title = p.name || "عضو الفريق"; img.alt = p.name || ""; } else img.remove();
+  }
+}
+
+function viewClients() {
+  const q = S.filters.clientSearch.toLowerCase();
+  const clients = [...S.clients.values()].filter((c) => !q || c.name.toLowerCase().includes(q)).sort(byName);
+  const pols = [...S.policies.values()].map(policyView);
+  const head = h("div", { class: "section-head" }, h("h1", { text: "العملاء" }),
+    h("div", { class: "toolbar" },
+      h("input", { id: "clientSearch", type: "search", placeholder: "بحث بالاسم", value: S.filters.clientSearch, oninput: (e) => { S.filters.clientSearch = e.target.value; render(true); } }),
+      h("button", { class: "btn", type: "button", disabled: S.readOnly, onclick: () => openDrawer("عميل جديد", clientForm(null)) }, "+ عميل")));
+  if (!S.clients.size) return [head, emptyState("لا يوجد عملاء بعد. العميل يُضاف تلقائيًا عند أول صفقة تم التعاقد عليها، أو يدويًا من هنا.", "+ عميل", () => openDrawer("عميل جديد", clientForm(null)))];
+  return [head, table(["العميل", "النشاط", "الحالة", "بوالص سارية", "أقساط سارية"], clients.map((c) => {
+    const act = pols.filter((p) => p.clientId === c.id && p.effStatus === "Active");
+    return { id: c.id, cells: [c.name, c.industry || "—", { Active: "عميل حالي", Prospect: "محتمل", Lapsed: "توقف" }[c.status] || c.status, String(act.length), moneyMap(sumBy(act, "premium"))] };
+  }), showClient)];
+}
+
+function viewPolicies() {
+  const q = S.filters.policySearch.toLowerCase();
+  const pols = [...S.policies.values()].map(policyView)
+    .filter((p) => !q || [p.name, p.policyNumber, p.insurer, clientName(p.clientId)].join(" ").toLowerCase().includes(q))
+    .sort((a, b) => (a.endDate || "").localeCompare(b.endDate || ""));
+  const head = h("div", { class: "section-head" }, h("h1", { text: "البوالص" }),
+    h("div", { class: "toolbar" }, h("input", { id: "policySearch", type: "search", placeholder: "بحث: عميل، رقم، شركة تأمين", value: S.filters.policySearch,
+      oninput: (e) => { S.filters.policySearch = e.target.value; render(true); } })));
+  if (!S.policies.size) return [head, emptyState("لا توجد بوالص بعد. البوليصة تُنشأ تلقائيًا لما الصفقة تتحول إلى «تم التعاقد».")];
+  return [head, table(["البوليصة", "رقم البوليصة", "شركة التأمين", "القسط", "تنتهي", "الحالة", "التجديد"], pols.map((p) => ({
+    id: p.id, cells: [p.name, h("span", { class: "ltr", text: p.policyNumber || "—" }), p.insurer || "—", money(p.premium, p.currency),
+      h("span", { class: "num", text: p.endDate }),
+      h("span", { class: "pill " + (p.effStatus === "Active" ? "on_track" : p.effStatus === "Expired" ? "off_track" : "info"), text: POLICY_STATUS[p.effStatus] || p.effStatus }),
+      RENEWAL_STATUS[p.renewalStatus] || "—"],
+  })), showPolicy)];
+}
+
+function viewRenewals() {
+  const st = settings();
+  const pols = [...S.policies.values()].map(policyView).filter((p) => p.effStatus === "Active" && p.days !== null && p.days <= st.renewalWindowDays + 30)
+    .sort((a, b) => a.days - b.days);
+  const head = h("div", { class: "section-head" }, h("div", {}, h("h1", { text: "التجديدات" }),
+    h("span", { class: "muted", text: `كل بوليصة سارية تنتهي خلال ${st.renewalWindowDays} يوم يُفتح لها ملف تجديد وصفقة تجديد تلقائيًا، مرة واحدة فقط.` })));
+  if (!pols.length) return [head, emptyState(`لا توجد بوالص تنتهي خلال ${st.renewalWindowDays + 30} يوم.`)];
+  return [head, table(["البوليصة", "العميل", "تنتهي", "المتبقي", "القسط الحالي", "حالة التجديد", "صفقة التجديد"], pols.map((p) => {
+    const deal = S.deals.get(`rdl_${p.id}_${p.endDate}`);
+    return { id: p.id, cells: [p.name, clientName(p.clientId), h("span", { class: "num", text: p.endDate }),
+      h("span", { class: "pill " + (p.days <= st.renewalUrgentDays ? "warn" : "info"), text: `${p.days} يوم` }), money(p.premium, p.currency),
+      RENEWAL_STATUS[p.renewalStatus] || "—", deal ? STAGE_L[deal.stage] : (p.days > st.renewalWindowDays ? "تُفتح قريبًا" : "—")] };
+  }), (id) => { const p = S.policies.get(id); const d = S.deals.get(`rdl_${id}_${p.endDate}`); d ? openDrawer(d.title, dealForm(d.id)) : showPolicy(id); })];
+}
+
+function viewCommissions() {
+  const comms = [...S.commissions.values()].sort((a, b) => (a.dueDate || "").localeCompare(b.dueDate || ""));
+  const t = today();
+  const outstanding = comms.filter((c) => c.status === "Expected" || c.status === "Invoiced");
+  const head = h("div", { class: "section-head" }, h("div", {}, h("h1", { text: "العمولات" }),
+    h("span", { class: "muted", text: `غير المحصّل: ${moneyMap(sumBy(outstanding, "amount"))}` })));
+  if (!comms.length) return [head, emptyState("لا توجد عمولات بعد. تُسجَّل العمولة المتوقعة تلقائيًا مع كل بوليصة جديدة.")];
+  return [head, table(["العمولة", "العميل", "المبلغ", "النسبة", "الاستحقاق", "الحالة"], comms.map((c) => ({
+    id: c.id, cells: [c.name, clientName(c.clientId), money(c.amount, c.currency), h("span", { class: "num", text: pct(c.rate) }),
+      h("span", { class: "num", text: c.dueDate }),
+      h("span", { class: "pill " + (c.status === "Received" ? "on_track" : isDate(c.dueDate) && c.dueDate < t && c.status !== "WrittenOff" ? "off_track" : "info"),
+        text: COMM_STATUS[c.status] || c.status })],
+  })), showCommission)];
+}
+function showCommission(id) {
+  const c = S.commissions.get(id);
+  const f = h("form", { class: "f" },
+    h("div", { class: "f-row" },
+      field("الحالة", select("m_status", Object.entries(COMM_STATUS), c.status)),
+      field("تاريخ الاستحقاق", h("input", { id: "m_due", type: "date", value: c.dueDate || "" })),
+      field("المبلغ", h("input", { id: "m_amount", class: "ltr", inputmode: "decimal", value: c.amount }))),
+    h("div", { class: "f-actions" }, h("button", { class: "btn primary", type: "submit", disabled: S.readOnly }, "حفظ")));
+  f.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const data = { status: f.querySelector("#m_status").value, dueDate: f.querySelector("#m_due").value, amount: num(f.querySelector("#m_amount").value) ?? c.amount };
+    if (await write(() => S.db.doc("commissions/" + id).update(data))) { closeDrawer(); toast("تم الحفظ."); }
+  });
+  openDrawer(c.name, h("div", { style: "display:grid;gap:14px" },
+    h("dl", { class: "kv" }, h("dt", {}, "العميل"), h("dd", { text: clientName(c.clientId) }),
+      h("dt", {}, "القسط"), h("dd", {}, money(c.premium, c.currency)), h("dt", {}, "النسبة"), h("dd", { class: "num", text: pct(c.rate) })), f));
+}
+
+// ------------------------------------------------------------- file export
+async function saveFile(filename, data) {
+  if (S.downloads) {
+    try { await S.downloads.save({ filename, data }); return; }
+    catch (e) { if (e && e.code === "declined") return; if (e && e.code === "rate_limited") { toast("انتظر لحظة ثم حاول مرة أخرى."); return; } }
+  }
+  copyText(data, "التنزيل غير متاح هنا، فتم نسخ المحتوى بدلًا منه.");
+}
+async function copyText(text, msg) {
+  try { await navigator.clipboard.writeText(text); toast(msg || "تم النسخ."); }
+  catch { openDrawer("انسخ النص", h("textarea", { class: "ltr", style: "width:100%;min-height:60vh;font-family:var(--mono)", readonly: true }, text)); }
+}
+
+// ------------------------------------------------------------------ render
+const VIEWS = { dashboard: viewDashboard, pipeline: viewPipeline, clients: viewClients, policies: viewPolicies, renewals: viewRenewals, commissions: viewCommissions };
+function route() { const k = location.hash.slice(1); return VIEWS[k] ? k : "dashboard"; }
+let renderQueued = false;
+function render(now) {
+  if (!now) { if (renderQueued) return; renderQueued = true; requestAnimationFrame(() => { renderQueued = false; render(true); }); return; }
+  const k = route();
+  for (const a of document.querySelectorAll("#tabs a")) { if (a.getAttribute("href") === "#" + k) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); }
+  const view = document.getElementById("view");
+  const focusId = document.activeElement && view.contains(document.activeElement) ? document.activeElement.id : null;
+  const caret = focusId && document.activeElement.selectionStart;
+  const banners = [];
+  if (S.noDb) banners.push(h("div", { class: "banner bad", text: "البيانات غير متاحة في هذا العرض. افتح الصفحة على claude.ai وأنت مسجّل الدخول." }));
+  else if (S.unreachable && !allLoaded()) banners.push(h("div", { class: "banner", text: "تعذّر الوصول للبيانات حتى الآن. تحقق من الاتصال؛ الصفحة ستكمل التحميل تلقائيًا." }));
+  if (S.readOnly && !S.noDb) banners.push(h("div", { class: "banner", text: "وضع العرض فقط: صلاحيتك على هذه الصفحة لا تسمح بالتعديل. اطلب من المالك صلاحية Contributor أو Editor." }));
+  const loading = !S.noDb && !allLoaded() && !S.unreachable;
+  view.replaceChildren(...banners, ...(loading ? [h("div", { class: "empty", text: "جارٍ تحميل البيانات…" })] : VIEWS[k]().filter(Boolean)));
+  document.getElementById("newDealBtn").disabled = S.readOnly || S.noDb;
+  const eos = document.getElementById("eosDays");
+  if (eos) eos.onchange = (e) => { eosDays = Number(e.target.value); render(); };
+  if (focusId) { const el = document.getElementById(focusId); if (el) { el.focus(); try { el.setSelectionRange(caret, caret); } catch {} } }
+}
+window.addEventListener("hashchange", () => render());
+document.getElementById("newDealBtn").addEventListener("click", () => openDrawer("صفقة جديدة", dealForm(null)));
+
+// -------------------------------------------------------------------- boot
+async function boot() {
+  render();
+  const claudeRt = window.claude;
+  if (!claudeRt || !claudeRt.use) { S.noDb = true; render(); return; }
+  const [db, user, downloads] = await Promise.all([claudeRt.use("db"), claudeRt.use("user"), claudeRt.use("downloads")]);
+  S.db = db; S.user = user; S.downloads = downloads;
+  S.me = user ? await user.me() : { id: null, name: "", avatarUrl: "" };
+  if (!db) { S.noDb = true; render(); return; }
+  if (user) { const w = await user.can("data.write"); if (w === false) S.readOnly = true; }
+  const meBox = document.getElementById("me");
+  meBox.replaceChildren(h("img", { class: "avatar", src: S.me.avatarUrl, alt: "" }), h("span", { text: S.me.name || "أنت" }));
+  const timer = setTimeout(() => { S.unreachable = true; render(); }, 10000);
+  for (const c of COLLECTIONS) {
+    db.collection(c).onSnapshot((snap) => {
+      S[c] = new Map(snap.docs.map((d) => [d.id, { id: d.id, ...d.data() }]));
+      if (!snap.metadata.fromCache) S.loaded.add(c);
+      if (allLoaded()) { clearTimeout(timer); S.unreachable = false; }
+      render();
+      runRenewalJob();
+    }, (e) => { S.loaded.add(c); S.unreachable = true; render(); });
+  }
+  db.doc("settings/main").onSnapshot((snap) => {
+    S.settings = snap.exists ? { ...snap.data() } : {};
+    if (!snap.metadata.fromCache) S.loaded.add("settings");
+    render(); runRenewalJob();
+  }, () => { S.loaded.add("settings"); });
+}
+boot();
+</script>
