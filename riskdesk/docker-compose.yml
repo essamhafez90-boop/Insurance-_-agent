@@ -1,0 +1,31 @@
+# Production-style stack: Risk Desk + PostgreSQL. Put HTTPS in front (Caddy, Nginx, or your cloud's load balancer).
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: riskdesk
+      POSTGRES_USER: riskdesk
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U riskdesk -d riskdesk"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://riskdesk:${POSTGRES_PASSWORD}@db:5432/riskdesk
+    ports:
+      - "8000:8000"
+
+volumes:
+  pgdata:
