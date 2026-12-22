@@ -13,7 +13,7 @@ const BASIS_L = { commission: "من عمولتنا", premium: "من القسط",
 const MEASURE_L = {
   new_policies: "بوالص جديدة تم التعاقد عليها", new_premium: "أقساط جديدة", new_commission: "عمولات جديدة",
   new_net_commission: "صافي العمولات الجديدة بعد نصيب الوسطاء", referral_payouts_due: "مستحقات وسطاء واجبة الدفع",
-  units_managed: "وحدات تحت الإدارة", management_fees_collected: "أرباح إدارة الوحدات المحصّلة",
+  units_managed: "وحدات تحت الإدارة", management_fees_collected: "صافي أرباح الوحدات المحصّلة (بعد المصاريف)",
   unit_periods_overdue: "فترات وحدات متأخرة التحصيل", open_pipeline: "صفقات مفتوحة في الـ Pipeline", renewals_due: "تجديدات قادمة", urgent_renewals_not_started: "تجديدات عاجلة لم تبدأ",
   overdue_commissions: "عمولات متأخرة التحصيل", renewal_retention: "نسبة الاحتفاظ بالتجديد (12 شهر)",
 };
@@ -660,19 +660,20 @@ function showUnit(id) {
       h("dt", {}, "المالك"), h("dd", { text: clientName(u.ownerClientId) }),
       h("dt", {}, "الإيجار الشهري"), h("dd", {}, money(u.monthlyRent, u.currency)),
       h("dt", {}, "نسبة الشركة"), h("dd", { class: "num", text: pct(u.managementFeeRate) }),
-      h("dt", {}, "أرباحنا كل 3 شهور"), h("dd", {}, money(u.monthlyRent * 3 * u.managementFeeRate, u.currency)),
+      h("dt", {}, "نسبتنا كل 3 شهور"), h("dd", {}, money(u.monthlyRent * 3 * u.managementFeeRate, u.currency), " قبل المصاريف"),
       h("dt", {}, "الوسيط"), h("dd", { text: ref ? `${ref.name} · ${pct(rate)} من أرباحنا · لحد ${until}` : "بدون وسيط" }),
-      ref ? [h("dt", {}, "نصيبه كل 3 شهور"), h("dd", {}, money(u.monthlyRent * 3 * u.managementFeeRate * rate, u.currency))] : null,
+      ref ? [h("dt", {}, "نصيبه كل 3 شهور"), h("dd", {}, money(u.monthlyRent * 3 * u.managementFeeRate * rate, u.currency), " لو مفيش مصاريف")] : null,
       ref ? [h("dt", {}, "مستحق له الآن"), h("dd", { text: moneyMap(sumBy(live.filter((p) => p.status === "Due"), "amount")) }),
         h("dt", {}, "تم دفعه"), h("dd", { text: moneyMap(sumBy(live.filter((p) => p.status === "Paid"), "amount")) })] : null,
       h("dt", {}, "الحالة"), h("dd", { text: UNIT_STATUS[u.status] })),
     h("div", { class: "panel" }, h("h3", { text: "الفترات (كل 3 شهور)" }),
       periods.length ? h("div", { class: "tbl-wrap" }, h("table", { class: "data" },
-        h("thead", {}, h("tr", {}, ["الفترة", "الإيجار", "أرباحنا", "نصيب الوسيط", "الحالة"].map((x) => h("th", { scope: "col", text: x })))),
+        h("thead", {}, h("tr", {}, ["الفترة", "الإيجار", "نسبتنا", "المصاريف", "صافي ربحنا", "نصيب الوسيط", "الحالة"].map((x) => h("th", { scope: "col", text: x })))),
         h("tbody", {}, periods.map((p) => {
           const sh = shareOf.get(p.id);
           return h("tr", { tabindex: "0", onclick: () => showPeriod(p.id), onkeydown: (e) => { if (e.key === "Enter") showPeriod(p.id); } },
             h("td", { class: "num", text: `${p.periodStart} → ${p.periodEnd}` }), h("td", {}, money(p.rentAmount, p.currency)), h("td", {}, money(p.feeAmount, p.currency)),
+            h("td", { title: p.expensesNote || "" }, p.expensesAmount ? money(p.expensesAmount, p.currency) : "—"), h("td", {}, money(p.profitAmount, p.currency)),
             h("td", {}, sh ? h("span", {}, money(sh.amount, sh.currency), ` · ${PAYOUT_STATUS[sh.status]}`) : "—"),
             h("td", {}, h("span", { class: "pill " + (p.status === "Collected" ? "on_track" : p.status === "Expected" && p.periodEnd < S.data.today ? "off_track" : "info"), text: PERIOD_STATUS[p.status] })));
         }))))
@@ -685,7 +686,11 @@ function showPeriod(id) {
   const f = h("form", { class: "f" },
     h("div", { class: "f-row" },
       field("الإيجار الفعلي للفترة", h("input", { id: "q_rent", class: "ltr", inputmode: "decimal", value: p.rentAmount }), "أرباحنا بتتعاد حسابها بالنسبة المتفق عليها"),
-      field("أرباحنا من الفترة", h("input", { id: "q_fee", class: "ltr", inputmode: "decimal", value: p.feeAmount }))),
+      field("نسبتنا من المالك", h("input", { id: "q_fee", class: "ltr", inputmode: "decimal", value: p.feeAmount }))),
+    h("div", { class: "f-row" },
+      field("مصاريف الفترة علينا", h("input", { id: "q_exp", class: "ltr", inputmode: "decimal", value: p.expensesAmount || "" }), "صيانة، تسويق، عمولات تأجير…"),
+      field("بيان المصاريف", h("input", { id: "q_expnote", value: p.expensesNote || "" }))),
+    h("p", { class: "muted small m0", id: "q_net" }),
     h("div", { class: "f-row" },
       field("الحالة", select("q_status", Object.entries(PERIOD_STATUS), p.status)),
       field("تاريخ التحصيل", h("input", { id: "q_date", type: "date", value: p.collectedDate || "" }))),
@@ -697,10 +702,21 @@ function showPeriod(id) {
     if (rent !== p.rentAmount) body.rentAmount = rent;
     if (fee !== p.feeAmount && rent === p.rentAmount) body.feeAmount = fee;
     if (f.querySelector("#q_date").value) body.collectedDate = f.querySelector("#q_date").value;
+    body.expensesAmount = num(f.querySelector("#q_exp").value) ?? 0;
+    body.expensesNote = f.querySelector("#q_expnote").value.trim();
     if (await act(() => api("PATCH", `/unit-periods/${id}`, body), "تم الحفظ.")) closeDrawer();
   });
+  const share = S.data.payouts.find((x) => x.unitPeriodId === id);
+  const showNet = () => {
+    const net = Math.max((num(f.querySelector("#q_fee").value) || 0) - (num(f.querySelector("#q_exp").value) || 0), 0);
+    f.querySelector("#q_net").textContent = `صافي ربحنا: ${moneyText(net, p.currency)}` +
+      (share && share.status !== "Paid" && share.status !== "Cancelled" ? ` · نصيب الوسيط: ${moneyText(net * share.rate, p.currency)}` : "");
+  };
+  f.querySelector("#q_fee").addEventListener("input", showNet);
+  f.querySelector("#q_exp").addEventListener("input", showNet);
+  showNet();
   openDrawer(`${u.name} · ${p.periodStart}`, h("div", { class: "stack" },
-    h("p", { class: "muted small m0", text: "لما تعلّم الفترة «تم التحصيل»، نصيب الوسيط عنها بيبقى «مستحق للوسيط» تلقائيًا." }), f));
+    h("p", { class: "muted small m0", text: "صافي ربحنا = نسبتنا من المالك − المصاريف، ونصيب الوسيط بيتحسب من الصافي. لما تعلّم الفترة «تم التحصيل» نصيبه يبقى «مستحق للوسيط»." }), f));
 }
 function viewUnits() {
   const head = h("div", { class: "section-head" }, h("div", {}, h("h1", { text: "الوحدات تحت الإدارة" }),

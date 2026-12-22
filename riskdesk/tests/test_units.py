@@ -125,3 +125,53 @@ def test_eos_counts_units_and_profit(admin):
     assert m["units_managed"]["actual"] == 1
     assert m["management_fees_collected"]["actual"] == {"EGP": 3000}
     assert m["referral_payouts_due"]["actual"] == 1
+
+
+def test_expenses_reduce_profit_and_referrer_share(admin):
+    ref = add_referrer(admin, rate=20)
+    admin.post("/api/units", json=unit_body(referrerId=ref["id"]), headers=H)
+    period = data(admin)["unitPeriods"][0]
+    r = admin.patch(f"/api/unit-periods/{period['id']}", json={"expensesAmount": 1000, "expensesNote": "AC maintenance"}, headers=H).json()
+    assert r["feeAmount"] == 3000 and r["expensesAmount"] == 1000 and r["profitAmount"] == 2000
+    payout = data(admin)["payouts"][0]
+    assert payout["baseAmount"] == 2000 and payout["amount"] == 400  # 20% of (3,000 − 1,000)
+    admin.patch(f"/api/unit-periods/{period['id']}", json={"status": "Collected"}, headers=H)
+    m = {x["key"]: x for x in admin.get("/api/reports/eos").json()["measurables"]}
+    assert m["management_fees_collected"]["actual"] == {"EGP": 2000}
+
+
+def test_expenses_above_profit_mean_no_share(admin):
+    ref = add_referrer(admin, rate=20)
+    admin.post("/api/units", json=unit_body(referrerId=ref["id"]), headers=H)
+    period = data(admin)["unitPeriods"][0]
+    r = admin.patch(f"/api/unit-periods/{period['id']}", json={"expensesAmount": 5000}, headers=H).json()
+    assert r["profitAmount"] == 0
+    assert data(admin)["payouts"][0]["amount"] == 0
+
+
+def test_paid_share_not_changed_by_later_expenses(admin):
+    ref = add_referrer(admin, rate=20)
+    admin.post("/api/units", json=unit_body(referrerId=ref["id"]), headers=H)
+    period = data(admin)["unitPeriods"][0]
+    admin.patch(f"/api/unit-periods/{period['id']}", json={"status": "Collected"}, headers=H)
+    payout = data(admin)["payouts"][0]
+    admin.patch(f"/api/payouts/{payout['id']}", json={"status": "Paid"}, headers=H)
+    admin.patch(f"/api/unit-periods/{period['id']}", json={"expensesAmount": 1000}, headers=H)
+    assert data(admin)["payouts"][0]["amount"] == 600
+
+
+def test_old_unit_periods_table_gets_expense_columns(tmp_path):
+    import sqlite3
+    from riskdesk.config import Settings
+    from riskdesk.main import create_app
+    db = tmp_path / "old.db"
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE unit_periods (id INTEGER PRIMARY KEY, unit_id INTEGER, period_start DATE, period_end DATE, "
+                "rent_amount FLOAT, fee_amount FLOAT, currency VARCHAR(3), status VARCHAR(20), collected_date DATE, created_at DATETIME)")
+    con.execute("INSERT INTO unit_periods (unit_id, period_start, period_end, rent_amount, fee_amount, currency, status) "
+                "VALUES (1, '2026-01-01', '2026-03-31', 30000, 3000, 'EGP', 'Expected')")
+    con.commit()
+    con.close()
+    create_app(Settings(database_url=f"sqlite:///{db}", secret_key="x", renewal_job_enabled=False))
+    row = sqlite3.connect(db).execute("SELECT expenses_amount, expenses_note FROM unit_periods").fetchone()
+    assert row == (0, "")

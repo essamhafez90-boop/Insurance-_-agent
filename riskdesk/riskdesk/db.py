@@ -42,6 +42,7 @@ ADDED_COLUMNS = {
     "clients": {"referrer_id": "INTEGER REFERENCES referrers(id) ON DELETE SET NULL"},
     "deals": {"referrer_id": "INTEGER REFERENCES referrers(id) ON DELETE SET NULL", "referral_rate": "FLOAT"},
     "policies": {"referrer_id": "INTEGER REFERENCES referrers(id) ON DELETE SET NULL", "referral_rate": "FLOAT"},
+    "unit_periods": {"expenses_amount": "FLOAT NOT NULL DEFAULT 0", "expenses_note": "VARCHAR(500) NOT NULL DEFAULT ''"},
     "referral_payouts": {"unit_id": "INTEGER REFERENCES units(id) ON DELETE SET NULL",
                          "unit_period_id": "INTEGER REFERENCES unit_periods(id) ON DELETE SET NULL"},
 }

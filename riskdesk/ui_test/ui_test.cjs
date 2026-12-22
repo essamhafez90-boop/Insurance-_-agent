@@ -131,12 +131,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await page.waitForSelector('#overlay td >> text=EGP 3,000');
     await page.waitForSelector('#overlay td >> text=EGP 750');
     await page.click('#overlay tbody tr');
+    await page.fill('#q_exp', '1000');
+    await page.fill('#q_expnote', 'AC maintenance');
+    await page.waitForSelector('#q_net:has-text("EGP 2,000")');
     await page.selectOption('#q_status', 'Collected');
     await page.click('#overlay button[type=submit]');
     await page.waitForSelector('#overlay[hidden]', { state: 'attached' });
     await page.goto(BASE + '/#referrers');
     await page.waitForSelector('tr:has-text("Unit 12B") >> text=مستحق للوسيط');
-    console.log('ok  unit: quarterly profit EGP 3,000, referrer share EGP 750, due after collection');
+    await page.waitForSelector('tr:has-text("Unit 12B") >> text=EGP 500');
+    console.log('ok  unit: share EGP 750 → EGP 500 after EGP 1,000 expenses (25% of net 2,000), due after collection');
 
     // renewals button (none due) and layout
     await page.goto(BASE + '/#renewals');

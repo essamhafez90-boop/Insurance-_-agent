@@ -300,7 +300,7 @@ def compute_eos(db: Session, tz: str, days: int = 7, on: date | None = None) -> 
     units_active = db.scalars(select(Unit).where(Unit.status == "Active")).all()
     collected_periods = db.scalars(select(UnitPeriod).where(UnitPeriod.status == "Collected",
                                                             UnitPeriod.collected_date >= frm, UnitPeriod.collected_date <= t)).all()
-    fees_collected = sum_by(collected_periods, "fee_amount")
+    fees_collected = sum_by(collected_periods, "profit_amount")
     overdue_periods = db.scalars(select(UnitPeriod).where(UnitPeriod.status == "Expected", UnitPeriod.period_end < t)).all()
     payouts_pending = [p for p in payouts if p.status == "Pending"]
     window = sorted((p for p in policies if p.status == "Active" and 0 <= (p.end_date - t).days <= st["renewal_window_days"]),
@@ -335,7 +335,7 @@ def compute_eos(db: Session, tz: str, days: int = 7, on: date | None = None) -> 
         m("referral_payouts_due", "Referral payouts due to referrers", None, None, len(payouts_due),
           f"{len(payouts_due)} — {money_map(sum_by(payouts_due, 'amount'))}" if payouts_due else "0"),
         m("units_managed", "Units under management", None, None, len(units_active)),
-        m("management_fees_collected", "Management profit collected", None, None, fees_collected, money_map(fees_collected)),
+        m("management_fees_collected", "Management profit collected (after expenses)", None, None, fees_collected, money_map(fees_collected)),
         m("unit_periods_overdue", "Unit periods not collected after period end", "<=", 0, len(overdue_periods)),
         m("open_pipeline", "Open deals in pipeline", None, None, len(open_deals),
           f"{len(open_deals)} — {money_map(sum_by(open_deals, 'premium'))}" if open_deals else "0"),
@@ -449,7 +449,7 @@ def sync_unit(db: Session, unit: Unit, on: date) -> dict[str, int]:
             continue
         payout = ReferralPayout(unit_id=unit.id, unit_period_id=period.id, referrer_id=ref.id, client_id=owner.id if owner else None,
                                 name=f"Referral – {ref.name} – {unit.name} – {start.isoformat()}", basis="management_fee",
-                                rate=rate, base_amount=period.fee_amount, amount=r2(period.fee_amount * rate),
+                                rate=rate, base_amount=period.profit_amount, amount=r2(period.profit_amount * rate),
                                 currency=period.currency, status="Due" if period.status == "Collected" else "Pending")
         db.add(payout)
         try:
@@ -476,7 +476,7 @@ def sync_payouts_with_period(db: Session, period: UnitPeriod) -> None:
     """Same rule as insurance commissions: the referrer is paid from what the company collected."""
     for p in db.scalars(select(ReferralPayout).where(ReferralPayout.unit_period_id == period.id)):
         if p.status in ("Pending", "Due"):
-            p.base_amount, p.amount = r2(period.fee_amount), r2(period.fee_amount * p.rate)
+            p.base_amount, p.amount = period.profit_amount, r2(period.profit_amount * p.rate)
         if period.status == "Collected" and p.status == "Pending":
             p.status = "Due"
         elif period.status == "WrittenOff" and p.status in ("Pending", "Due"):

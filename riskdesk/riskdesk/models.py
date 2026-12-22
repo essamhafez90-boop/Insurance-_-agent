@@ -177,11 +177,18 @@ class UnitPeriod(Base):
     period_start: Mapped[date] = mapped_column(Date)
     period_end: Mapped[date] = mapped_column(Date)
     rent_amount: Mapped[float] = mapped_column(Float)
-    fee_amount: Mapped[float] = mapped_column(Float)  # the company's profit for the period
+    fee_amount: Mapped[float] = mapped_column(Float)  # the company's share of the rent, taken from the owner
+    expenses_amount: Mapped[float] = mapped_column(Float, default=0)  # costs the company bore for the unit this period
+    expenses_note: Mapped[str] = mapped_column(String(500), default="")
     currency: Mapped[str] = mapped_column(String(3))
     status: Mapped[str] = mapped_column(String(20), default="Expected")
     collected_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    @property
+    def profit_amount(self) -> float:
+        """The company's net profit from the unit for the period: its share minus its expenses (never below 0)."""
+        return round(max((self.fee_amount or 0) - (self.expenses_amount or 0), 0), 2)
 
 
 class ReferralPayout(Base):

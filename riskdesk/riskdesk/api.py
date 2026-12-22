@@ -108,7 +108,8 @@ def unit_out(u: Unit) -> dict:
 
 def period_out(p: UnitPeriod) -> dict:
     return {"id": p.id, "unitId": p.unit_id, "periodStart": d(p.period_start), "periodEnd": d(p.period_end),
-            "rentAmount": p.rent_amount, "feeAmount": p.fee_amount, "currency": p.currency, "status": p.status,
+            "rentAmount": p.rent_amount, "feeAmount": p.fee_amount, "expensesAmount": p.expenses_amount,
+            "expensesNote": p.expenses_note, "profitAmount": p.profit_amount, "currency": p.currency, "status": p.status,
             "collectedDate": d(p.collected_date)}
 
 
@@ -641,6 +642,8 @@ def delete_unit(uid: int, user: User = Depends(require("admin")), db: Session = 
 class PeriodPatch(In):
     rentAmount: float | None = Field(default=None, ge=0)
     feeAmount: float | None = Field(default=None, ge=0)
+    expensesAmount: float | None = Field(default=None, ge=0)
+    expensesNote: str | None = Field(default=None, max_length=500)
     status: Annotated[str | None, choice(PERIOD_STATUSES, "status")] = None
     collectedDate: date | None = None
 
@@ -658,6 +661,10 @@ def update_period(pid: int, body: PeriodPatch, request: Request, user: User = De
             p.fee_amount = svc.r2(p.rent_amount * unit.management_fee_rate)
     if body.feeAmount is not None:
         p.fee_amount = svc.r2(body.feeAmount)
+    if body.expensesAmount is not None:
+        p.expenses_amount = svc.r2(body.expensesAmount)
+    if body.expensesNote is not None:
+        p.expenses_note = body.expensesNote
     if body.status is not None:
         p.status = body.status
         if body.status != "Collected":
