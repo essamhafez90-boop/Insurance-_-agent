@@ -85,7 +85,7 @@ def test_admin_manages_team_and_keeps_one_admin(admin):
 def test_won_creates_client_policy_commission(admin):
     r = admin.post("/api/deals", json=deal_body(stage="won"), headers=H)
     assert r.status_code == 201, r.text
-    assert r.json()["created"] == {"client": True, "policy": True, "commission": True}
+    assert r.json()["created"] == {"client": True, "policy": True, "commission": True, "referral": False}
     d = data(admin)
     [client], [policy], [comm] = d["clients"], d["policies"], d["commissions"]
     assert client["name"] == "Nile Steel Industries" and client["status"] == "Active"
@@ -109,7 +109,7 @@ def test_moving_back_and_forth_does_not_duplicate(admin):
     cid = deal["clientId"]
     admin.put(f"/api/deals/{deal['id']}", json=deal_body(stage="negotiation", clientId=cid, newClientName=None), headers=H)
     r = admin.put(f"/api/deals/{deal['id']}", json=deal_body(stage="won", clientId=cid, newClientName=None), headers=H)
-    assert r.json()["created"] == {"client": False, "policy": False, "commission": False}
+    assert r.json()["created"] == {"client": False, "policy": False, "commission": False, "referral": False}
     assert len(data(admin)["policies"]) == 1
 
 

@@ -8,8 +8,11 @@ const RENEWAL_STATUS = { NotStarted: "لم يبدأ", InProgress: "جارٍ", Re
 const COMM_STATUS = { Expected: "متوقعة", Invoiced: "صدرت فاتورة", Received: "تم التحصيل", WrittenOff: "مُعدمة" };
 const CLIENT_STATUS = { Prospect: "عميل محتمل", Active: "عميل حالي", Lapsed: "توقف" };
 const ROLE_L = { admin: "مدير", member: "عضو فريق", viewer: "عرض فقط" };
+const PAYOUT_STATUS = { Pending: "بانتظار تحصيل عمولتنا", Due: "مستحق للوسيط", Paid: "تم الدفع", Cancelled: "ملغي" };
+const BASIS_L = { commission: "من عمولتنا", premium: "من القسط" };
 const MEASURE_L = {
   new_policies: "بوالص جديدة تم التعاقد عليها", new_premium: "أقساط جديدة", new_commission: "عمولات جديدة",
+  new_net_commission: "صافي العمولات الجديدة بعد نصيب الوسطاء", referral_payouts_due: "مستحقات وسطاء واجبة الدفع",
   open_pipeline: "صفقات مفتوحة في الـ Pipeline", renewals_due: "تجديدات قادمة", urgent_renewals_not_started: "تجديدات عاجلة لم تبدأ",
   overdue_commissions: "عمولات متأخرة التحصيل", renewal_retention: "نسبة الاحتفاظ بالتجديد (12 شهر)",
 };
@@ -18,7 +21,8 @@ const ACTION_L = {
   "deal.created": "أضاف صفقة", "deal.updated": "عدّل صفقة", "deal.won": "أغلق صفقة كـ «تم التعاقد»", "deal.lost": "سجّل خسارة صفقة",
   "deal.deleted": "حذف صفقة", "client.created": "أضاف عميلًا", "client.updated": "عدّل عميلًا", "client.deleted": "حذف عميلًا",
   "policy.updated": "عدّل بوليصة", "commission.updated": "عدّل عمولة", "renewal.opened": "فُتح ملف تجديد تلقائيًا",
-  "settings.updated": "عدّل الإعدادات", "user.created": "أضاف مستخدمًا", "user.updated": "عدّل مستخدمًا",
+  "settings.updated": "عدّل الإعدادات", "referrer.created": "أضاف وسيطًا", "referrer.updated": "عدّل وسيطًا",
+  "referrer.deleted": "حذف وسيطًا", "payout.updated": "عدّل مستحق وسيط", "user.created": "أضاف مستخدمًا", "user.updated": "عدّل مستخدمًا",
 };
 const COVERAGE_MAP = ["Property All Risks", "Business Interruption", "Liability", "Cyber", "D&O", "Engineering", "Marine",
   "Political Violence", "Trade Credit", "Product Liability", "Environmental Liability", "Professional Indemnity"];
@@ -56,7 +60,13 @@ const byId = (list) => new Map((list || []).map((x) => [x.id, x]));
 let IDX = {};
 function index() {
   const d = S.data;
-  IDX = { clients: byId(d.clients), deals: byId(d.deals), policies: byId(d.policies), commissions: byId(d.commissions), users: byId(d.users) };
+  IDX = { clients: byId(d.clients), deals: byId(d.deals), policies: byId(d.policies), commissions: byId(d.commissions), users: byId(d.users),
+    referrers: byId(d.referrers), payouts: byId(d.payouts) };
+}
+const referrerName = (id) => (IDX.referrers.get(id) || {}).name || "—";
+const referrerTerms = (r) => `${round2(r.rate * 100)}% ${BASIS_L[r.basis]}`;
+function referrerOptions(current) {
+  return [["", "— بدون وسيط —"], ...S.data.referrers.filter((r) => r.active || r.id === current).map((r) => [r.id, `${r.name} (${referrerTerms(r)})`])];
 }
 const clientName = (id) => (IDX.clients.get(id) || {}).name || "—";
 const userName = (id) => (IDX.users.get(id) || {}).name || "—";
@@ -154,15 +164,29 @@ function dealForm(dealId) {
     h("div", { class: "f-row" },
       field("المرحلة", select("d_stage", opt.stages.map((s) => [s, STAGE_L[s]]), d.stage)),
       field("المسؤول", select("d_owner", S.data.users.filter((u) => u.active).map((u) => [u.id, u.name]), d.ownerId ?? S.data.me.id))),
+    h("div", { class: "f-row" },
+      field("الوسيط اللي جاب العميل", select("d_ref", referrerOptions(d.referrerId), d.referrerId ?? (d.clientId ? (IDX.clients.get(d.clientId) || {}).referrerId : ""))),
+      field("نسبة الوسيط % (اختياري)", h("input", { id: "d_refrate", inputmode: "decimal", class: "ltr", value: d.referralRate != null ? round2(d.referralRate * 100) : "" }),
+        "فاضية = نسبة الوسيط المتفق عليها")),
     field("ملاحظات (التعرضات، شروط، استثناءات، سيناريوهات خسارة)", h("textarea", { id: "d_notes", value: d.notes || "" })),
     h("p", { class: "err", id: "d_err", hidden: true }),
     h("div", { class: "f-actions" },
       h("button", { class: "btn primary", type: "submit", disabled: ro() }, dealId ? "حفظ" : "إضافة الصفقة"),
       dealId && can("member") ? h("button", { class: "btn danger", type: "button", onclick: () => deleteDeal(dealId) }, "حذف الصفقة") : null));
+  f.querySelector("#d_client").addEventListener("change", (e) => {
+    const c = IDX.clients.get(Number(e.target.value));
+    const ref = f.querySelector("#d_ref");
+    if (c && c.referrerId && !ref.value) ref.value = String(c.referrerId);
+  });
+  f.querySelector("#d_ref").addEventListener("change", (e) => {
+    const r = IDX.referrers.get(Number(e.target.value));
+    f.querySelector("#d_refrate").placeholder = r ? String(round2(r.rate * 100)) : "";
+  });
   f.addEventListener("submit", async (e) => {
     e.preventDefault();
     const v = (id) => f.querySelector("#" + id).value.trim();
     const body = {
+      referrerId: v("d_ref") ? Number(v("d_ref")) : null, referralRate: num(v("d_refrate")),
       title: v("d_title"), clientId: v("d_client") ? Number(v("d_client")) : null, newClientName: v("d_client") ? null : (v("d_newClient") || null),
       lob: v("d_lob"), insurer: v("d_insurer"), premium: num(v("d_premium")) ?? 0, currency: v("d_currency"),
       commissionRate: num(v("d_rate")), sumInsured: num(v("d_sum")), policyNumber: v("d_polno"),
@@ -174,7 +198,7 @@ function dealForm(dealId) {
       const r = await api(dealId ? "PUT" : "POST", dealId ? `/deals/${dealId}` : "/deals", body);
       closeDrawer();
       const c = r.created;
-      toast(c ? `تم التعاقد ✔ ${c.client ? "عميل جديد · " : ""}${c.policy ? "بوليصة · " : ""}${c.commission ? "عمولة متوقعة" : "السجلات موجودة بالفعل"}` : "تم الحفظ.");
+      toast(c ? `تم التعاقد ✔ ${c.client ? "عميل جديد · " : ""}${c.policy ? "بوليصة · " : ""}${c.commission ? "عمولة متوقعة" : "السجلات موجودة بالفعل"}${c.referral ? " · مستحق للوسيط" : ""}` : "تم الحفظ.");
       await reload();
     } catch (ex) { err.textContent = ex.message; err.hidden = false; }
   });
@@ -198,6 +222,7 @@ function clientForm(clientId) {
     h("div", { class: "f-row" },
       field("البريد", h("input", { id: "c_email", type: "email", class: "ltr", value: c.email || "" })),
       field("الهاتف", h("input", { id: "c_phone", class: "ltr", value: c.phone || "" }))),
+    field("الوسيط اللي جاب العميل", select("c_ref", referrerOptions(c.referrerId), c.referrerId), "صفقات العميل الجديدة تنسب للوسيط ده تلقائيًا"),
     field("ملاحظات المخاطر (أصول، إيرادات، عقود، سيناريوهات خسارة كبرى)", h("textarea", { id: "c_notes", value: c.riskNotes || "" })),
     h("p", { class: "err", id: "c_err", hidden: true }),
     h("div", { class: "f-actions" }, h("button", { class: "btn primary", type: "submit", disabled: ro() }, clientId ? "حفظ" : "إضافة العميل"),
@@ -205,7 +230,8 @@ function clientForm(clientId) {
   f.addEventListener("submit", async (e) => {
     e.preventDefault();
     const v = (id) => f.querySelector("#" + id).value.trim();
-    const body = { name: v("c_name"), industry: v("c_industry"), contactName: v("c_contact"), status: v("c_status"), email: v("c_email"), phone: v("c_phone"), riskNotes: v("c_notes") };
+    const body = { name: v("c_name"), industry: v("c_industry"), contactName: v("c_contact"), status: v("c_status"), email: v("c_email"), phone: v("c_phone"), riskNotes: v("c_notes"),
+      referrerId: v("c_ref") ? Number(v("c_ref")) : null };
     try { await api(clientId ? "PUT" : "POST", clientId ? `/clients/${clientId}` : "/clients", body); closeDrawer(); toast("تم الحفظ."); await reload(); }
     catch (ex) { const err = f.querySelector("#c_err"); err.textContent = ex.status === 409 ? "يوجد عميل بنفس الاسم." : ex.message; err.hidden = false; }
   });
@@ -225,6 +251,7 @@ function showClient(id) {
     h("dl", { class: "kv" },
       h("dt", {}, "النشاط"), h("dd", { text: c.industry || "—" }),
       h("dt", {}, "التواصل"), h("dd", { text: [c.contactName, c.email, c.phone].filter(Boolean).join(" · ") || "—" }),
+      h("dt", {}, "عن طريق الوسيط"), h("dd", { text: c.referrerId ? referrerName(c.referrerId) : "مباشر" }),
       h("dt", {}, "بوالص سارية"), h("dd", { text: String(active.length) }),
       h("dt", {}, "أقساط سارية"), h("dd", { text: moneyMap(sumBy(active, "premium")) })),
     c.riskNotes ? h("div", { class: "panel" }, h("h3", { text: "ملاحظات المخاطر" }), h("p", { class: "pre", text: c.riskNotes })) : null,
@@ -267,6 +294,7 @@ function showPolicy(id) {
       h("dt", {}, "نسبة العمولة"), h("dd", { class: "num", text: pct(p.commissionRate) }),
       h("dt", {}, "العمولة"), h("dd", {}, comm ? h("span", {}, money(comm.amount, comm.currency), ` · ${COMM_STATUS[comm.status]}`) : "—"),
       h("dt", {}, "المسؤول"), h("dd", { text: userName(p.ownerId) }),
+      h("dt", {}, "الوسيط"), h("dd", { text: p.referrerId ? referrerName(p.referrerId) : "—" }),
       h("dt", {}, "المتبقي على الانتهاء"), h("dd", { text: p.days === null ? "—" : p.days >= 0 ? `${p.days} يوم` : `انتهت منذ ${-p.days} يوم` })),
     f));
 }
@@ -283,9 +311,13 @@ function showCommission(id) {
     if (await act(() => api("PATCH", `/commissions/${id}`, { status: f.querySelector("#m_status").value, dueDate: f.querySelector("#m_due").value,
       amount: num(f.querySelector("#m_amount").value) }), "تم الحفظ.")) closeDrawer();
   });
+  const payout = S.data.payouts.find((p) => p.commissionId === id && p.status !== "Cancelled");
   openDrawer(c.name, h("div", { class: "stack" },
     h("dl", { class: "kv" }, h("dt", {}, "العميل"), h("dd", { text: clientName(c.clientId) }),
-      h("dt", {}, "القسط"), h("dd", {}, money(c.premium, c.currency)), h("dt", {}, "النسبة"), h("dd", { class: "num", text: pct(c.rate) })), f));
+      h("dt", {}, "القسط"), h("dd", {}, money(c.premium, c.currency)), h("dt", {}, "النسبة"), h("dd", { class: "num", text: pct(c.rate) }),
+      payout ? [h("dt", {}, "نصيب الوسيط"), h("dd", {}, money(payout.amount, payout.currency), ` · ${referrerName(payout.referrerId)} · ${PAYOUT_STATUS[payout.status]}`),
+        h("dt", {}, "صافي عمولتنا"), h("dd", {}, money(c.amount - payout.amount, c.currency))] : null),
+    payout ? h("p", { class: "muted small m0", text: "نصيب الوسيط يصبح «مستحق» تلقائيًا لما نحصّل عمولتنا، ويتعاد حسابه لو اتغير مبلغ العمولة قبل الدفع." }) : null, f));
 }
 
 // ------------------------------------------------------------------- views
@@ -389,7 +421,8 @@ function viewPipeline() {
         d.kind === "renewal" ? h("span", { class: "tag renew", text: "تجديد" }) : null,
         h("span", { class: "t", text: d.title }),
         h("span", { class: "meta" }, h("span", { text: d.clientId ? clientName(d.clientId) : (d.newClientName || "—") }), money(d.premium, d.currency)),
-        h("span", { class: "meta" }, h("span", { text: d.lob }), h("span", { text: userName(d.ownerId) })))));
+        h("span", { class: "meta" }, h("span", { text: d.lob }), h("span", { text: userName(d.ownerId) })),
+        d.referrerId ? h("span", { class: "meta" }, h("span", { text: `عن طريق ${referrerName(d.referrerId)}` })) : null)));
   }))];
 }
 function viewClients() {
@@ -448,6 +481,100 @@ function viewCommissions() {
       h("span", { class: "pill " + (c.status === "Received" ? "on_track" : c.dueDate < t && c.status !== "WrittenOff" ? "off_track" : "info"), text: COMM_STATUS[c.status] || c.status })] })), showCommission)];
 }
 
+function referrerForm(id) {
+  const r = id ? IDX.referrers.get(id) : { basis: "commission", rate: 0.2, includeRenewals: true, active: true };
+  const f = h("form", { class: "f" },
+    field("اسم الوسيط", h("input", { id: "r_name", required: true, value: r.name || "" })),
+    h("div", { class: "f-row" },
+      field("الهاتف", h("input", { id: "r_phone", class: "ltr", value: r.phone || "" })),
+      field("البريد", h("input", { id: "r_email", type: "email", class: "ltr", value: r.email || "" }))),
+    h("div", { class: "f-row" },
+      field("النسبة %", h("input", { id: "r_rate", class: "ltr", inputmode: "decimal", required: true, value: round2(r.rate * 100) })),
+      field("تُحسب", select("r_basis", Object.entries({ commission: "من عمولتنا (الأشهر)", premium: "من القسط" }), r.basis)),
+      field("في التجديدات", select("r_ren", [["1", "يستحق نصيب في التجديد"], ["0", "أول سنة فقط"]], r.includeRenewals ? "1" : "0")),
+      field("الحالة", select("r_active", [["1", "نشط"], ["0", "موقوف"]], r.active ? "1" : "0"))),
+    field("ملاحظات (الاتفاق، طريقة الدفع، الضرائب)", h("textarea", { id: "r_notes", value: r.notes || "" })),
+    h("p", { class: "err", id: "r_err", hidden: true }),
+    h("div", { class: "f-actions" }, h("button", { class: "btn primary", type: "submit", disabled: ro() }, id ? "حفظ" : "إضافة الوسيط"),
+      id && can("admin") ? h("button", { class: "btn danger", type: "button", onclick: () => deleteReferrer(id) }, "حذف") : null));
+  f.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const v = (k) => f.querySelector("#" + k).value.trim();
+    const body = { name: v("r_name"), phone: v("r_phone"), email: v("r_email"), rate: num(v("r_rate")), basis: v("r_basis"),
+      includeRenewals: v("r_ren") === "1", active: v("r_active") === "1", notes: v("r_notes") };
+    try { await api(id ? "PUT" : "POST", id ? `/referrers/${id}` : "/referrers", body); closeDrawer(); toast("تم الحفظ."); await reload(); }
+    catch (ex) { const err = f.querySelector("#r_err"); err.textContent = ex.message; err.hidden = false; }
+  });
+  return f;
+}
+function deleteReferrer(id) {
+  openDrawer("حذف وسيط", confirmBox(`حذف «${referrerName(id)}»؟ لا يمكن حذف وسيط له مستحقات؛ أوقفه بدلًا من ذلك.`, "حذف نهائي", async () => {
+    if (await act(() => api("DELETE", `/referrers/${id}`), "تم الحذف.")) closeDrawer();
+  }));
+}
+function showReferrer(id) {
+  const r = IDX.referrers.get(id);
+  const clients = S.data.clients.filter((c) => c.referrerId === id);
+  const payouts = S.data.payouts.filter((p) => p.referrerId === id);
+  const live = payouts.filter((p) => p.status !== "Cancelled");
+  openDrawer(r.name, h("div", { class: "stack" },
+    h("dl", { class: "kv" },
+      h("dt", {}, "الاتفاق"), h("dd", { text: `${referrerTerms(r)} · ${r.includeRenewals ? "يشمل التجديدات" : "أول سنة فقط"}` }),
+      h("dt", {}, "التواصل"), h("dd", { text: [r.phone, r.email].filter(Boolean).join(" · ") || "—" }),
+      h("dt", {}, "عملاء جابهم"), h("dd", { text: String(clients.length) }),
+      h("dt", {}, "مستحق الآن"), h("dd", { text: moneyMap(sumBy(live.filter((p) => p.status === "Due"), "amount")) }),
+      h("dt", {}, "بانتظار تحصيلنا"), h("dd", { text: moneyMap(sumBy(live.filter((p) => p.status === "Pending"), "amount")) }),
+      h("dt", {}, "تم دفعه"), h("dd", { text: moneyMap(sumBy(live.filter((p) => p.status === "Paid"), "amount")) })),
+    h("div", { class: "panel" }, h("h3", { text: "العملاء" }),
+      clients.length ? h("div", { class: "chips" }, clients.map((c) => h("button", { class: "chip", type: "button", onclick: () => showClient(c.id) }, c.name)))
+        : h("p", { class: "muted m0", text: "لم يُنسب له عملاء بعد." })),
+    h("div", { class: "panel" }, h("h3", { text: "المستحقات" }),
+      payouts.length ? payouts.map((p) => h("button", { class: "card", type: "button", onclick: () => showPayout(p.id) },
+        h("span", { class: "t", text: p.name }),
+        h("span", { class: "meta" }, h("span", { text: PAYOUT_STATUS[p.status] }), money(p.amount, p.currency))))
+        : h("p", { class: "muted m0", text: "لا توجد مستحقات بعد. تُحسب تلقائيًا عند «تم التعاقد» على صفقة منسوبة له." })),
+    h("div", { class: "f-actions" }, h("button", { class: "btn", type: "button", disabled: ro(), onclick: () => openDrawer("تعديل الوسيط", referrerForm(id)) }, "تعديل الاتفاق"))));
+}
+function showPayout(id) {
+  const p = IDX.payouts.get(id);
+  const f = h("form", { class: "f" },
+    h("div", { class: "f-row" },
+      field("الحالة", select("o_status", Object.entries(PAYOUT_STATUS), p.status)),
+      field("تاريخ الدفع", h("input", { id: "o_paid", type: "date", value: p.paidDate || "" })),
+      field("المبلغ", h("input", { id: "o_amount", class: "ltr", inputmode: "decimal", value: p.amount }))),
+    h("div", { class: "f-actions" }, h("button", { class: "btn primary", type: "submit", disabled: ro() }, "حفظ")));
+  f.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const body = { status: f.querySelector("#o_status").value, amount: num(f.querySelector("#o_amount").value) };
+    if (f.querySelector("#o_paid").value) body.paidDate = f.querySelector("#o_paid").value;
+    if (await act(() => api("PATCH", `/payouts/${id}`, body), "تم الحفظ.")) closeDrawer();
+  });
+  openDrawer(p.name, h("div", { class: "stack" },
+    h("dl", { class: "kv" },
+      h("dt", {}, "الوسيط"), h("dd", { text: referrerName(p.referrerId) }),
+      h("dt", {}, "العميل"), h("dd", { text: clientName(p.clientId) }),
+      h("dt", {}, "الحساب"), h("dd", { class: "num", text: `${round2(p.rate * 100)}% × ${moneyText(p.baseAmount, p.currency)} (${BASIS_L[p.basis]})` }),
+      h("dt", {}, "المبلغ"), h("dd", {}, money(p.amount, p.currency))), f));
+}
+function viewReferrers() {
+  const head = h("div", { class: "section-head" }, h("div", {}, h("h1", { text: "الوسطاء والمعرّفين" }),
+    h("span", { class: "muted", text: `مستحق الآن: ${moneyMap(sumBy(S.data.payouts.filter((p) => p.status === "Due"), "amount"))} · بانتظار تحصيلنا: ${moneyMap(sumBy(S.data.payouts.filter((p) => p.status === "Pending"), "amount"))}` })),
+    h("button", { class: "btn", type: "button", disabled: ro(), onclick: () => openDrawer("وسيط جديد", referrerForm(null)) }, "+ وسيط"));
+  if (!S.data.referrers.length) return [head, emptyState("لا يوجد وسطاء بعد. أضف الوسيط واتفاقه (نسبة من عمولتك أو من القسط)، وبعدها اختره في الصفقة أو في بيانات العميل.", "+ وسيط", () => openDrawer("وسيط جديد", referrerForm(null)))];
+  const out = [head, table(["الوسيط", "الاتفاق", "العملاء", "مستحق الآن", "تم دفعه", "الحالة"], S.data.referrers.map((r) => {
+    const ps = S.data.payouts.filter((p) => p.referrerId === r.id);
+    return { id: r.id, cells: [r.name, referrerTerms(r), String(S.data.clients.filter((c) => c.referrerId === r.id).length),
+      moneyMap(sumBy(ps.filter((p) => p.status === "Due"), "amount")), moneyMap(sumBy(ps.filter((p) => p.status === "Paid"), "amount")), r.active ? "نشط" : "موقوف"] };
+  }), showReferrer)];
+  if (S.data.payouts.length) {
+    out.push(h("h2", { text: "كل المستحقات" }));
+    out.push(table(["المستحق", "الوسيط", "المبلغ", "الحالة", "تاريخ الدفع"], S.data.payouts.map((p) => ({
+      id: p.id, cells: [p.name, referrerName(p.referrerId), money(p.amount, p.currency),
+        h("span", { class: "pill " + (p.status === "Paid" ? "on_track" : p.status === "Due" ? "warn" : "info"), text: PAYOUT_STATUS[p.status] }), p.paidDate || "—"] })), showPayout));
+  }
+  return out;
+}
+
 function viewTeam() {
   const me = S.data.me;
   const pw = h("form", { class: "f" },
@@ -501,7 +628,7 @@ function editUser(id) {
 
 // ------------------------------------------------------------ shell & auth
 const VIEWS = { dashboard: ["لوحة المتابعة", viewDashboard], pipeline: ["الصفقات", viewPipeline], clients: ["العملاء", viewClients],
-  policies: ["البوالص", viewPolicies], renewals: ["التجديدات", viewRenewals], commissions: ["العمولات", viewCommissions], team: ["الفريق", viewTeam] };
+  policies: ["البوالص", viewPolicies], renewals: ["التجديدات", viewRenewals], commissions: ["العمولات", viewCommissions], referrers: ["الوسطاء", viewReferrers], team: ["الفريق", viewTeam] };
 const route = () => (VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : "dashboard");
 
 function render() {

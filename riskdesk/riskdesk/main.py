@@ -18,7 +18,7 @@ from . import __version__
 from . import services as svc
 from .api import router
 from .config import Settings
-from .db import Base, make_engine, make_sessionmaker
+from .db import Base, make_engine, make_sessionmaker, upgrade_schema
 from .models import User
 from .security import hash_password
 
@@ -70,6 +70,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     engine = make_engine(settings.database_url)
     Base.metadata.create_all(engine)
+    for col in upgrade_schema(engine):
+        log.info("database upgraded: added %s", col)
     sm = make_sessionmaker(engine)
     bootstrap_admin(settings, sm)
     if settings.ephemeral_secret:

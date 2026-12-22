@@ -34,3 +34,28 @@ def make_engine(url: str):
 
 def make_sessionmaker(engine):
     return sessionmaker(bind=engine, expire_on_commit=False, future=True)
+
+
+# Columns added after the first release. create_all() makes new tables but never alters existing ones,
+# so add these (all nullable) when an older database is opened.
+ADDED_COLUMNS = {
+    "clients": {"referrer_id": "INTEGER REFERENCES referrers(id) ON DELETE SET NULL"},
+    "deals": {"referrer_id": "INTEGER REFERENCES referrers(id) ON DELETE SET NULL", "referral_rate": "FLOAT"},
+    "policies": {"referrer_id": "INTEGER REFERENCES referrers(id) ON DELETE SET NULL", "referral_rate": "FLOAT"},
+}
+
+
+def upgrade_schema(engine) -> list[str]:
+    from sqlalchemy import inspect, text
+    added = []
+    insp = inspect(engine)
+    with engine.begin() as conn:
+        for table, cols in ADDED_COLUMNS.items():
+            if not insp.has_table(table):
+                continue
+            have = {c["name"] for c in insp.get_columns(table)}
+            for name, ddl in cols.items():
+                if name not in have:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+                    added.append(f"{table}.{name}")
+    return added

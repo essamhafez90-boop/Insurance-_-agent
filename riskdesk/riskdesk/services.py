@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .models import AppSetting, AuditEvent, Client, Commission, Deal, Policy, Renewal
+from .models import AppSetting, AuditEvent, Client, Commission, Deal, Policy, ReferralPayout, Referrer, Renewal
 
 DEFAULT_SETTINGS = {
     "default_commission_rate": 0.10,
@@ -110,7 +110,7 @@ def find_or_create_client(db: Session, name: str, user_id: int | None) -> tuple[
 def process_won(db: Session, deal: Deal, user_id: int | None, tz: str) -> dict[str, bool]:
     """Deal is Won: create (or reuse) the client, then one policy and one commission for this deal."""
     st = get_settings(db)
-    created = {"client": False, "policy": False, "commission": False}
+    created = {"client": False, "policy": False, "commission": False, "referral": False}
 
     client = db.get(Client, deal.client_id) if deal.client_id else None
     if client is None:
@@ -118,6 +118,12 @@ def process_won(db: Session, deal: Deal, user_id: int | None, tz: str) -> dict[s
         deal.client_id, deal.new_client_name = client.id, None
     elif client.status != "Active":
         client.status = "Active"
+
+    # Referrer: the deal's own, else the one who introduced the client. The first introduction sticks to the client.
+    if deal.referrer_id is None and client.referrer_id is not None and deal.kind != "renewal":
+        deal.referrer_id = client.referrer_id
+    if deal.referrer_id is not None and client.referrer_id is None:
+        client.referrer_id = deal.referrer_id
 
     deal.won_date = deal.won_date or today(tz)
     start = deal.start_date or deal.won_date
@@ -131,7 +137,8 @@ def process_won(db: Session, deal: Deal, user_id: int | None, tz: str) -> dict[s
                         policy_number=deal.policy_number or "", lob=deal.lob, insurer=deal.insurer or "",
                         currency=deal.currency, premium=premium, sum_insured=deal.sum_insured, commission_rate=rate,
                         start_date=start, end_date=end, won_date=deal.won_date, status="Active",
-                        renewal_status="NotStarted", renewal_of_id=deal.renewal_of_id, owner_id=deal.owner_id)
+                        renewal_status="NotStarted", renewal_of_id=deal.renewal_of_id, owner_id=deal.owner_id,
+                        referrer_id=deal.referrer_id, referral_rate=deal.referral_rate)
         db.add(policy)
         try:
             with db.begin_nested():
@@ -140,17 +147,21 @@ def process_won(db: Session, deal: Deal, user_id: int | None, tz: str) -> dict[s
         except IntegrityError:
             policy = db.scalar(select(Policy).where(Policy.deal_id == deal.id))
 
-    if db.scalar(select(Commission).where(Commission.deal_id == deal.id)) is None:
-        db.add(Commission(deal_id=deal.id, policy_id=policy.id, client_id=client.id,
+    commission = db.scalar(select(Commission).where(Commission.deal_id == deal.id))
+    if commission is None:
+        commission = Commission(deal_id=deal.id, policy_id=policy.id, client_id=client.id,
                           name=f"Commission – {client.name} – {deal.lob} – {start.year}", currency=deal.currency,
                           premium=premium, rate=rate, amount=r2(premium * rate),
-                          due_date=start + timedelta(days=int(st["commission_due_days"])), status="Expected"))
+                          due_date=start + timedelta(days=int(st["commission_due_days"])), status="Expected")
+        db.add(commission)
         try:
             with db.begin_nested():
                 db.flush()
             created["commission"] = True
         except IntegrityError:
-            pass
+            commission = db.scalar(select(Commission).where(Commission.deal_id == deal.id))
+
+    created["referral"] = create_referral_payout(db, deal, policy, commission, client) if deal.referrer_id else False
 
     if deal.kind == "renewal" and deal.renewal_of_id:
         old = db.get(Policy, deal.renewal_of_id)
@@ -162,6 +173,53 @@ def process_won(db: Session, deal: Deal, user_id: int | None, tz: str) -> dict[s
     audit(db, user_id, "deal.won", "deal", deal.id,
           f"client={'new' if created['client'] else 'existing'} policy={created['policy']} commission={created['commission']}")
     return created
+
+
+def referral_terms(db: Session, referrer_id: int | None, override_rate: float | None) -> tuple[Referrer | None, float | None]:
+    ref = db.get(Referrer, referrer_id) if referrer_id else None
+    if ref is None:
+        return None, None
+    return ref, override_rate if override_rate is not None else ref.rate
+
+
+def payout_amounts(basis: str, rate: float, commission: Commission) -> tuple[float, float]:
+    base = commission.amount if basis == "commission" else commission.premium
+    return r2(base), r2(base * rate)
+
+
+def create_referral_payout(db: Session, deal: Deal, policy: Policy, commission: Commission, client: Client) -> bool:
+    """One payout per won deal for the referrer who brought the business."""
+    if db.scalar(select(ReferralPayout.id).where(ReferralPayout.deal_id == deal.id)):
+        return False
+    ref, rate = referral_terms(db, deal.referrer_id, deal.referral_rate)
+    if ref is None or not rate:
+        return False
+    base, amount = payout_amounts(ref.basis, rate, commission)
+    payout = ReferralPayout(deal_id=deal.id, referrer_id=ref.id, policy_id=policy.id, commission_id=commission.id,
+                            client_id=client.id, name=f"Referral – {ref.name} – {client.name} – {deal.lob}",
+                            basis=ref.basis, rate=rate, base_amount=base, amount=amount, currency=commission.currency,
+                            status="Due" if commission.status == "Received" else "Pending")
+    db.add(payout)
+    try:
+        with db.begin_nested():
+            db.flush()
+    except IntegrityError:
+        return False
+    return True
+
+
+def sync_payouts_with_commission(db: Session, commission: Commission) -> None:
+    """The referrer is paid from what the broker actually collects: Received makes the payout Due,
+    a written-off commission cancels it, and an amount change recalculates unpaid payouts."""
+    for p in db.scalars(select(ReferralPayout).where(ReferralPayout.commission_id == commission.id)):
+        if p.status in ("Pending", "Due"):
+            p.base_amount, p.amount = payout_amounts(p.basis, p.rate, commission)
+        if commission.status == "Received" and p.status == "Pending":
+            p.status = "Due"
+        elif commission.status == "WrittenOff" and p.status in ("Pending", "Due"):
+            p.status = "Cancelled"
+        elif commission.status in ("Expected", "Invoiced") and p.status == "Due":
+            p.status = "Pending"
 
 
 def process_lost(db: Session, deal: Deal, user_id: int | None) -> None:
@@ -197,6 +255,10 @@ def run_renewals(db: Session, tz: str, on: date | None = None) -> dict[str, int]
                             insurer=p.insurer, premium=p.premium, currency=p.currency, sum_insured=p.sum_insured,
                             commission_rate=p.commission_rate, start_date=start, end_date=default_end(start),
                             renewal_of_id=p.id, owner_id=p.owner_id)
+                if p.referrer_id:
+                    ref = db.get(Referrer, p.referrer_id)
+                    if ref and ref.include_renewals:
+                        deal.referrer_id, deal.referral_rate = ref.id, p.referral_rate
                 db.add(deal)
                 db.flush()
                 db.add(Renewal(policy_id=p.id, expiry_date=p.end_date, deal_id=deal.id,
@@ -223,11 +285,18 @@ def compute_eos(db: Session, tz: str, days: int = 7, on: date | None = None) -> 
     frm = t - timedelta(days=days - 1)
     policies = db.scalars(select(Policy)).all()
     comms = db.scalars(select(Commission)).all()
+    payouts = db.scalars(select(ReferralPayout).where(ReferralPayout.status != "Cancelled")).all()
     open_deals = db.scalars(select(Deal).where(Deal.stage.notin_(["won", "lost"]))).all()
 
     new_biz = [p for p in policies if frm <= p.won_date <= t]
     new_ids = {p.id for p in new_biz}
     new_comms = [c for c in comms if c.policy_id in new_ids]
+    new_payouts = [p for p in payouts if p.policy_id in new_ids]
+    net_new = sum_by(new_comms, "amount")
+    for cur, v in sum_by(new_payouts, "amount").items():
+        net_new[cur] = r2(net_new.get(cur, 0) - v)
+    payouts_due = [p for p in payouts if p.status == "Due"]
+    payouts_pending = [p for p in payouts if p.status == "Pending"]
     window = sorted((p for p in policies if p.status == "Active" and 0 <= (p.end_date - t).days <= st["renewal_window_days"]),
                     key=lambda p: p.end_date)
     urgent = [p for p in window if (p.end_date - t).days <= st["renewal_urgent_days"] and p.renewal_status == "NotStarted"]
@@ -256,6 +325,9 @@ def compute_eos(db: Session, tz: str, days: int = 7, on: date | None = None) -> 
         m("new_policies", "New policies bound", ">=", goal_new, len(new_biz)),
         m("new_premium", "New gross premium", None, None, sum_by(new_biz, "premium"), money_map(sum_by(new_biz, "premium"))),
         m("new_commission", "New commission booked", None, None, sum_by(new_comms, "amount"), money_map(sum_by(new_comms, "amount"))),
+        m("new_net_commission", "New commission after referral shares", None, None, net_new, money_map(net_new)),
+        m("referral_payouts_due", "Referral payouts due to referrers", None, None, len(payouts_due),
+          f"{len(payouts_due)} — {money_map(sum_by(payouts_due, 'amount'))}" if payouts_due else "0"),
         m("open_pipeline", "Open deals in pipeline", None, None, len(open_deals),
           f"{len(open_deals)} — {money_map(sum_by(open_deals, 'premium'))}" if open_deals else "0"),
         m("renewals_due", f"Renewals due ≤ {int(st['renewal_window_days'])} days", None, None, len(window)),
@@ -267,6 +339,7 @@ def compute_eos(db: Session, tz: str, days: int = 7, on: date | None = None) -> 
     issues = [f"Off track: {x['label']} — actual {x['display']}, goal {x['goal']}" for x in measurables if x["status"] == "off_track"]
     issues += [f"Renewal not started: {p.name} expires {p.end_date} ({(p.end_date - t).days} days)" for p in urgent]
     issues += [f"Commission overdue: {c.name} — {money(c.amount, c.currency)} due {c.due_date}" for c in overdue]
+    issues += [f"Referral payout due: {p.name} — {money(p.amount, p.currency)}" for p in payouts_due]
     return {
         "report": "EOS Weekly Scorecard" if days == 7 else f"EOS Scorecard ({days} days)",
         "generatedAt": datetime.now(ZoneInfo(tz)).isoformat(timespec="seconds"),
@@ -281,6 +354,9 @@ def compute_eos(db: Session, tz: str, days: int = 7, on: date | None = None) -> 
                                    "renewalStatus": p.renewal_status, "premium": p.premium, "currency": p.currency} for p in window]},
         "commissions": {"outstandingByCurrency": sum_by(outstanding, "amount"), "overdueCount": len(overdue),
                         "overdueByCurrency": sum_by(overdue, "amount")},
+        "referrals": {"newPayoutsByCurrency": sum_by(new_payouts, "amount"), "netNewCommissionByCurrency": net_new,
+                      "dueCount": len(payouts_due), "dueByCurrency": sum_by(payouts_due, "amount"),
+                      "pendingByCurrency": sum_by(payouts_pending, "amount")},
         "issues": issues,
     }
 
@@ -303,6 +379,11 @@ def eos_markdown(r: dict) -> str:
     out += [f"- {p['name']} — expires {p['endDate']} ({p['daysToExpiry']} days) — {p['renewalStatus']}" for p in rn["upcoming"]] or ["- None"]
     c = r["commissions"]
     out += ["", "## Commissions", "", f"- Outstanding: {money_map(c['outstandingByCurrency'])}",
-            f"- Overdue: {c['overdueCount']} ({money_map(c['overdueByCurrency'])})", "", f"## Issues (IDS) ({len(r['issues'])})", ""]
+            f"- Overdue: {c['overdueCount']} ({money_map(c['overdueByCurrency'])})", "",
+            "## Referral partners", "", f"- New referral shares this period: {money_map(r['referrals']['newPayoutsByCurrency'])}",
+            f"- Net new commission after shares: {money_map(r['referrals']['netNewCommissionByCurrency'])}",
+            f"- Due to referrers now: {r['referrals']['dueCount']} ({money_map(r['referrals']['dueByCurrency'])})",
+            f"- Pending (waiting for our collection): {money_map(r['referrals']['pendingByCurrency'])}",
+            "", f"## Issues (IDS) ({len(r['issues'])})", ""]
     out += [f"- {s}" for s in r["issues"]] or ["- No issues"]
     return "\n".join(out) + "\n"

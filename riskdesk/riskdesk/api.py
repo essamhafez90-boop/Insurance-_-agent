@@ -13,8 +13,9 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from . import services as svc
-from .models import (CLIENT_STATUSES, COMMISSION_STATUSES, CURRENCIES, LINES_OF_BUSINESS, POLICY_STATUSES,
-                     RENEWAL_STATUSES, ROLES, STAGES, AuditEvent, Client, Commission, Deal, Policy, Renewal, User)
+from .models import (CLIENT_STATUSES, COMMISSION_STATUSES, CURRENCIES, LINES_OF_BUSINESS, PAYOUT_STATUSES,
+                     POLICY_STATUSES, REFERRAL_BASES, RENEWAL_STATUSES, ROLES, STAGES, AuditEvent, Client, Commission,
+                     Deal, Policy, ReferralPayout, Referrer, Renewal, User)
 from .security import (LoginThrottle, check_password_strength, current_user, get_db, hash_password, require,
                        verify_password)
 
@@ -58,7 +59,7 @@ def user_out(u: User, full: bool) -> dict:
 
 def client_out(c: Client) -> dict:
     return {"id": c.id, "name": c.name, "industry": c.industry, "contactName": c.contact_name, "email": c.email,
-            "phone": c.phone, "status": c.status, "riskNotes": c.risk_notes}
+            "phone": c.phone, "status": c.status, "riskNotes": c.risk_notes, "referrerId": c.referrer_id}
 
 
 def deal_out(x: Deal) -> dict:
@@ -67,6 +68,7 @@ def deal_out(x: Deal) -> dict:
             "currency": x.currency, "sumInsured": x.sum_insured, "commissionRate": x.commission_rate,
             "policyNumber": x.policy_number, "startDate": d(x.start_date), "endDate": d(x.end_date),
             "wonDate": d(x.won_date), "notes": x.notes, "renewalOfId": x.renewal_of_id, "ownerId": x.owner_id,
+            "referrerId": x.referrer_id, "referralRate": x.referral_rate,
             "updatedAt": x.updated_at.isoformat() if x.updated_at else None}
 
 
@@ -75,13 +77,25 @@ def policy_out(p: Policy) -> dict:
             "lob": p.lob, "insurer": p.insurer, "currency": p.currency, "premium": p.premium, "sumInsured": p.sum_insured,
             "commissionRate": p.commission_rate, "startDate": d(p.start_date), "endDate": d(p.end_date),
             "wonDate": d(p.won_date), "status": p.status, "renewalStatus": p.renewal_status,
-            "renewalOfId": p.renewal_of_id, "ownerId": p.owner_id}
+            "renewalOfId": p.renewal_of_id, "ownerId": p.owner_id, "referrerId": p.referrer_id}
 
 
 def commission_out(c: Commission) -> dict:
     return {"id": c.id, "dealId": c.deal_id, "policyId": c.policy_id, "clientId": c.client_id, "name": c.name,
             "currency": c.currency, "premium": c.premium, "rate": c.rate, "amount": c.amount,
             "dueDate": d(c.due_date), "status": c.status}
+
+
+def referrer_out(r: Referrer) -> dict:
+    return {"id": r.id, "name": r.name, "phone": r.phone, "email": r.email, "basis": r.basis, "rate": r.rate,
+            "includeRenewals": r.include_renewals, "active": r.active, "notes": r.notes}
+
+
+def payout_out(p: ReferralPayout) -> dict:
+    return {"id": p.id, "dealId": p.deal_id, "referrerId": p.referrer_id, "policyId": p.policy_id,
+            "commissionId": p.commission_id, "clientId": p.client_id, "name": p.name, "basis": p.basis, "rate": p.rate,
+            "baseAmount": p.base_amount, "amount": p.amount, "currency": p.currency, "status": p.status,
+            "paidDate": d(p.paid_date)}
 
 
 def renewal_out(r: Renewal) -> dict:
@@ -173,13 +187,11 @@ class UserIn(In):
     password: str
 
 
-
 class UserPatch(In):
     name: str | None = Field(default=None, max_length=120)
     role: Annotated[str | None, choice(ROLES, "role")] = None
     active: bool | None = None
     password: str | None = None
-
 
 
 @router.get("/users")
@@ -237,6 +249,8 @@ def all_data(request: Request, user: User = Depends(current_user), db: Session =
         "today": svc.today(tz(request)).isoformat(),
         "settings": svc.get_settings(db),
         "options": {"lobs": LINES_OF_BUSINESS, "currencies": CURRENCIES, "stages": STAGES},
+        "referrers": [referrer_out(r) for r in db.scalars(select(Referrer).order_by(Referrer.name))],
+        "payouts": [payout_out(p) for p in db.scalars(select(ReferralPayout).order_by(ReferralPayout.created_at.desc()))],
         "users": [user_out(u, full) for u in db.scalars(select(User).order_by(User.name))],
         "clients": [client_out(c) for c in db.scalars(select(Client).order_by(Client.name))],
         "deals": [deal_out(x) for x in db.scalars(select(Deal).order_by(Deal.updated_at.desc()))],
@@ -257,19 +271,25 @@ class ClientIn(In):
     phone: str = Field(default="", max_length=60)
     status: Annotated[str, choice(CLIENT_STATUSES, "status")] = "Prospect"
     riskNotes: str = Field(default="", max_length=20000)
+    referrerId: int | None = None
 
+
+def _check_referrer(db: Session, rid: int | None) -> None:
+    if rid is not None and not db.get(Referrer, rid):
+        raise HTTPException(422, "Unknown referrer")
 
 
 def _apply_client(c: Client, b: ClientIn) -> None:
     c.name, c.name_key = b.name, svc.name_key(b.name)
     c.industry, c.contact_name, c.email, c.phone = b.industry, b.contactName, b.email, b.phone
-    c.status, c.risk_notes = b.status, b.riskNotes
+    c.status, c.risk_notes, c.referrer_id = b.status, b.riskNotes, b.referrerId
 
 
 @router.post("/clients", status_code=201)
 def create_client(body: ClientIn, user: User = Depends(require("member")), db: Session = Depends(get_db)):
     if db.scalar(select(Client).where(Client.name_key == svc.name_key(body.name))):
         raise HTTPException(status.HTTP_409_CONFLICT, "A client with this name already exists")
+    _check_referrer(db, body.referrerId)
     c = Client(created_by_id=user.id)
     _apply_client(c, body)
     db.add(c)
@@ -287,6 +307,7 @@ def update_client(cid: int, body: ClientIn, user: User = Depends(require("member
     other = db.scalar(select(Client).where(Client.name_key == svc.name_key(body.name), Client.id != cid))
     if other:
         raise HTTPException(status.HTTP_409_CONFLICT, "A client with this name already exists")
+    _check_referrer(db, body.referrerId)
     _apply_client(c, body)
     svc.audit(db, user.id, "client.updated", "client", c.id, c.name)
     db.commit()
@@ -323,7 +344,8 @@ class DealIn(In):
     stage: Annotated[str, choice(STAGES, "stage")] = "lead"
     notes: str = Field(default="", max_length=20000)
     ownerId: int | None = None
-
+    referrerId: int | None = None
+    referralRate: Annotated[float | None, AfterValidator(_rate)] = None
 
 
 def _apply_deal(x: Deal, b: DealIn, db: Session) -> None:
@@ -335,11 +357,13 @@ def _apply_deal(x: Deal, b: DealIn, db: Session) -> None:
         raise HTTPException(422, "End date must be after start date")
     if b.ownerId is not None and not db.get(User, b.ownerId):
         raise HTTPException(422, "Unknown owner")
+    _check_referrer(db, b.referrerId)
     x.title, x.client_id = b.title, b.clientId
     x.new_client_name = None if b.clientId else b.newClientName
     x.lob, x.insurer, x.premium, x.currency = b.lob, b.insurer, b.premium, b.currency
     x.sum_insured, x.commission_rate, x.policy_number = b.sumInsured, b.commissionRate, b.policyNumber
     x.start_date, x.end_date, x.notes = b.startDate, b.endDate, b.notes
+    x.referrer_id, x.referral_rate = b.referrerId, b.referralRate
     if b.ownerId is not None:
         x.owner_id = b.ownerId
 
@@ -400,7 +424,6 @@ class PolicyPatch(In):
     endDate: date | None = None
 
 
-
 @router.patch("/policies/{pid}")
 def update_policy(pid: int, body: PolicyPatch, user: User = Depends(require("member")), db: Session = Depends(get_db)):
     p = db.get(Policy, pid)
@@ -425,7 +448,6 @@ class CommissionPatch(In):
     amount: float | None = Field(default=None, ge=0)
 
 
-
 @router.patch("/commissions/{cid}")
 def update_commission(cid: int, body: CommissionPatch, user: User = Depends(require("member")), db: Session = Depends(get_db)):
     c = db.get(Commission, cid)
@@ -437,9 +459,89 @@ def update_commission(cid: int, body: CommissionPatch, user: User = Depends(requ
         c.due_date = body.dueDate
     if body.amount is not None:
         c.amount = svc.r2(body.amount)
+    svc.sync_payouts_with_commission(db, c)
     svc.audit(db, user.id, "commission.updated", "commission", c.id, c.status)
     db.commit()
     return commission_out(c)
+
+
+# --------------------------------------------------------------- referrers
+class ReferrerIn(In):
+    name: str = Field(min_length=1, max_length=200)
+    phone: str = Field(default="", max_length=60)
+    email: str = Field(default="", max_length=254)
+    basis: Annotated[str, choice(REFERRAL_BASES, "basis")] = "commission"
+    rate: Annotated[float, Field(gt=0), AfterValidator(_rate)]
+    includeRenewals: bool = True
+    active: bool = True
+    notes: str = Field(default="", max_length=20000)
+
+
+def _apply_referrer(r: Referrer, b: ReferrerIn) -> None:
+    r.name, r.phone, r.email, r.basis, r.rate = b.name, b.phone, b.email, b.basis, b.rate
+    r.include_renewals, r.active, r.notes = b.includeRenewals, b.active, b.notes
+
+
+@router.post("/referrers", status_code=201)
+def create_referrer(body: ReferrerIn, user: User = Depends(require("member")), db: Session = Depends(get_db)):
+    r = Referrer()
+    _apply_referrer(r, body)
+    db.add(r)
+    db.flush()
+    svc.audit(db, user.id, "referrer.created", "referrer", r.id, r.name)
+    db.commit()
+    return referrer_out(r)
+
+
+@router.put("/referrers/{rid}")
+def update_referrer(rid: int, body: ReferrerIn, user: User = Depends(require("member")), db: Session = Depends(get_db)):
+    r = db.get(Referrer, rid)
+    if not r:
+        raise HTTPException(404, "Referrer not found")
+    _apply_referrer(r, body)  # payouts already created keep the terms they were created with
+    svc.audit(db, user.id, "referrer.updated", "referrer", r.id, r.name)
+    db.commit()
+    return referrer_out(r)
+
+
+@router.delete("/referrers/{rid}")
+def delete_referrer(rid: int, user: User = Depends(require("admin")), db: Session = Depends(get_db)):
+    r = db.get(Referrer, rid)
+    if not r:
+        raise HTTPException(404, "Referrer not found")
+    if db.scalar(select(func.count(ReferralPayout.id)).where(ReferralPayout.referrer_id == rid)):
+        raise HTTPException(status.HTTP_409_CONFLICT, "This referrer has payouts; deactivate them instead")
+    svc.audit(db, user.id, "referrer.deleted", "referrer", rid, r.name)
+    db.delete(r)
+    db.commit()
+    return {"ok": True}
+
+
+class PayoutPatch(In):
+    status: Annotated[str | None, choice(PAYOUT_STATUSES, "status")] = None
+    paidDate: date | None = None
+    amount: float | None = Field(default=None, ge=0)
+
+
+@router.patch("/payouts/{pid}")
+def update_payout(pid: int, body: PayoutPatch, request: Request, user: User = Depends(require("member")),
+                  db: Session = Depends(get_db)):
+    p = db.get(ReferralPayout, pid)
+    if not p:
+        raise HTTPException(404, "Payout not found")
+    if body.amount is not None:
+        p.amount = svc.r2(body.amount)
+    if body.status is not None:
+        p.status = body.status
+        if body.status != "Paid":
+            p.paid_date = None
+        elif not p.paid_date:
+            p.paid_date = body.paidDate or svc.today(tz(request))
+    if body.paidDate is not None and p.status == "Paid":
+        p.paid_date = body.paidDate
+    svc.audit(db, user.id, "payout.updated", "payout", p.id, p.status)
+    db.commit()
+    return payout_out(p)
 
 
 # ---------------------------------------------------------------- settings

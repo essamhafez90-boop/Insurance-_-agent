@@ -22,8 +22,8 @@ def test_process_won_twice_is_safe():
         a = svc.process_won(db, deal, None, "Africa/Cairo")
         b = svc.process_won(db, deal, None, "Africa/Cairo")
         db.commit()
-        assert a == {"client": True, "policy": True, "commission": True}
-        assert b == {"client": False, "policy": False, "commission": False}
+        assert a == {"client": True, "policy": True, "commission": True, "referral": False}
+        assert b == {"client": False, "policy": False, "commission": False, "referral": False}
         assert db.scalar(select(func.count(Policy.id))) == 1
         assert db.scalar(select(func.count(Commission.id))) == 1
 

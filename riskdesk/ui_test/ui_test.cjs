@@ -88,6 +88,35 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     assert.equal(rep.measurables.find((m) => m.key === 'new_policies').actual, 1);
     console.log('ok  EOS Markdown + JSON downloads');
 
+    // referrer brings a client: payout follows our commission collection
+    await page.goto(BASE + '/#referrers');
+    await page.click('#view .section-head button:has-text("+ وسيط")');
+    await page.fill('#r_name', 'Ahmed Referral');
+    await page.fill('#r_phone', '+20 100 111 2222');
+    await page.fill('#r_rate', '25');
+    await page.click('button:has-text("إضافة الوسيط")');
+    await page.waitForSelector('td >> text=Ahmed Referral');
+    await page.click('#newDealBtn');
+    await page.fill('#d_title', 'Unit owner – Property');
+    await page.fill('#d_newClient', 'Mona Unit Owner');
+    await page.fill('#d_premium', '500000');
+    await page.fill('#d_rate', '10');
+    await page.selectOption('#d_ref', { index: 1 });
+    await page.selectOption('#d_stage', 'won');
+    await page.click('#dealForm button[type=submit]');
+    await page.waitForSelector('#overlay[hidden]', { state: 'attached' });
+    await page.goto(BASE + '/#referrers');
+    await page.waitForSelector('td >> text=EGP 12,500');
+    await page.waitForSelector('text=بانتظار تحصيل عمولتنا');
+    await page.goto(BASE + '/#commissions');
+    await page.click('tr:has-text("Mona Unit Owner")');
+    await page.selectOption('#m_status', 'Received');
+    await page.click('#overlay button[type=submit]');
+    await page.waitForSelector('#overlay[hidden]', { state: 'attached' });
+    await page.goto(BASE + '/#referrers');
+    await page.waitForSelector('span.pill:has-text("مستحق للوسيط")');
+    console.log('ok  referrer: EGP 12,500 share (25% of commission), becomes due when we collect');
+
     // renewals button (none due) and layout
     await page.goto(BASE + '/#renewals');
     await page.click('text=تشغيل فحص التجديدات الآن');
@@ -95,7 +124,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     for (const [w, scheme] of [[1280, 'light'], [400, 'light'], [400, 'dark']]) {
       await page.setViewportSize({ width: w, height: 900 });
       await page.emulateMedia({ colorScheme: scheme });
-      for (const v of ['dashboard', 'pipeline', 'policies', 'team']) {
+      for (const v of ['dashboard', 'pipeline', 'policies', 'referrers', 'team']) {
         await page.goto(`${BASE}/#${v}`);
         await page.waitForSelector('#view > *');
         const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);

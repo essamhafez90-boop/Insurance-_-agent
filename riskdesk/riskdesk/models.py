@@ -21,6 +21,8 @@ POLICY_STATUSES = ["Active", "Expired", "Cancelled", "Renewed"]
 RENEWAL_STATUSES = ["NotStarted", "InProgress", "Renewed", "Lost"]
 COMMISSION_STATUSES = ["Expected", "Invoiced", "Received", "WrittenOff"]
 CLIENT_STATUSES = ["Prospect", "Active", "Lapsed"]
+REFERRAL_BASES = ["commission", "premium"]  # share of the broker's commission, or a % of the premium
+PAYOUT_STATUSES = ["Pending", "Due", "Paid", "Cancelled"]
 
 
 def utcnow() -> datetime:
@@ -50,6 +52,8 @@ class Client(Base):
     phone: Mapped[str] = mapped_column(String(60), default="")
     status: Mapped[str] = mapped_column(String(20), default="Prospect")
     risk_notes: Mapped[str] = mapped_column(Text, default="")
+    # The referrer (introducer) who brought this client; new deals for the client default to them.
+    referrer_id: Mapped[int | None] = mapped_column(ForeignKey("referrers.id", ondelete="SET NULL"), nullable=True)
     created_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -77,6 +81,8 @@ class Deal(Base):
     renewal_of_id: Mapped[int | None] = mapped_column(
         ForeignKey("policies.id", ondelete="SET NULL", use_alter=True, name="fk_deals_renewal_of_policy"), nullable=True)
     owner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    referrer_id: Mapped[int | None] = mapped_column(ForeignKey("referrers.id", ondelete="SET NULL"), nullable=True)
+    referral_rate: Mapped[float | None] = mapped_column(Float, nullable=True)  # overrides the referrer's default rate
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
@@ -101,6 +107,8 @@ class Policy(Base):
     renewal_status: Mapped[str] = mapped_column(String(20), default="NotStarted")
     renewal_of_id: Mapped[int | None] = mapped_column(ForeignKey("policies.id", ondelete="SET NULL"), nullable=True)
     owner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    referrer_id: Mapped[int | None] = mapped_column(ForeignKey("referrers.id", ondelete="SET NULL"), nullable=True)
+    referral_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -117,6 +125,42 @@ class Commission(Base):
     amount: Mapped[float] = mapped_column(Float)
     due_date: Mapped[date] = mapped_column(Date)
     status: Mapped[str] = mapped_column(String(20), default="Expected")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Referrer(Base):
+    """An outside intermediary (introducer / sub-agent) who brings clients and earns a share."""
+    __tablename__ = "referrers"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    phone: Mapped[str] = mapped_column(String(60), default="")
+    email: Mapped[str] = mapped_column(String(254), default="")
+    basis: Mapped[str] = mapped_column(String(20), default="commission")  # commission | premium
+    rate: Mapped[float] = mapped_column(Float, default=0.2)  # fraction of the basis: 0.2 = 20%
+    include_renewals: Mapped[bool] = mapped_column(Boolean, default=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    notes: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ReferralPayout(Base):
+    """What the broker owes a referrer for one won deal. Pending until the broker collects its own
+    commission, then Due, then Paid. One per deal (database-enforced)."""
+    __tablename__ = "referral_payouts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    deal_id: Mapped[int | None] = mapped_column(ForeignKey("deals.id", ondelete="SET NULL"), unique=True, nullable=True)
+    referrer_id: Mapped[int] = mapped_column(ForeignKey("referrers.id", ondelete="RESTRICT"), index=True)
+    policy_id: Mapped[int | None] = mapped_column(ForeignKey("policies.id", ondelete="SET NULL"), nullable=True)
+    commission_id: Mapped[int | None] = mapped_column(ForeignKey("commissions.id", ondelete="SET NULL"), nullable=True, index=True)
+    client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id", ondelete="SET NULL"), nullable=True)
+    name: Mapped[str] = mapped_column(String(300))
+    basis: Mapped[str] = mapped_column(String(20))
+    rate: Mapped[float] = mapped_column(Float)
+    base_amount: Mapped[float] = mapped_column(Float)
+    amount: Mapped[float] = mapped_column(Float)
+    currency: Mapped[str] = mapped_column(String(3))
+    status: Mapped[str] = mapped_column(String(20), default="Pending")
+    paid_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
