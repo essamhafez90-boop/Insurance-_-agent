@@ -42,7 +42,11 @@ ADDED_COLUMNS = {
     "clients": {"referrer_id": "INTEGER REFERENCES referrers(id) ON DELETE SET NULL"},
     "deals": {"referrer_id": "INTEGER REFERENCES referrers(id) ON DELETE SET NULL", "referral_rate": "FLOAT"},
     "policies": {"referrer_id": "INTEGER REFERENCES referrers(id) ON DELETE SET NULL", "referral_rate": "FLOAT"},
+    "referral_payouts": {"unit_id": "INTEGER REFERENCES units(id) ON DELETE SET NULL",
+                         "unit_period_id": "INTEGER REFERENCES unit_periods(id) ON DELETE SET NULL"},
 }
+# Unique rules that ALTER TABLE ADD COLUMN cannot carry; created as indexes (no-op when already there).
+ADDED_UNIQUE_INDEXES = {"uq_payout_unit_period": ("referral_payouts", "unit_period_id")}
 
 
 def upgrade_schema(engine) -> list[str]:
@@ -58,4 +62,7 @@ def upgrade_schema(engine) -> list[str]:
                 if name not in have:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
                     added.append(f"{table}.{name}")
+        for idx, (table, col) in ADDED_UNIQUE_INDEXES.items():
+            if insp.has_table(table):
+                conn.execute(text(f"CREATE UNIQUE INDEX IF NOT EXISTS {idx} ON {table} ({col})"))
     return added

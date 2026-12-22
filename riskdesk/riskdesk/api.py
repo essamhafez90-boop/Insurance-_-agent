@@ -14,8 +14,8 @@ from sqlalchemy.orm import Session
 
 from . import services as svc
 from .models import (CLIENT_STATUSES, COMMISSION_STATUSES, CURRENCIES, LINES_OF_BUSINESS, PAYOUT_STATUSES,
-                     POLICY_STATUSES, REFERRAL_BASES, RENEWAL_STATUSES, ROLES, STAGES, AuditEvent, Client, Commission,
-                     Deal, Policy, ReferralPayout, Referrer, Renewal, User)
+                     PERIOD_STATUSES, POLICY_STATUSES, REFERRAL_BASES, RENEWAL_STATUSES, ROLES, STAGES, UNIT_STATUSES,
+                     AuditEvent, Client, Commission, Deal, Policy, ReferralPayout, Referrer, Renewal, Unit, UnitPeriod, User)
 from .security import (LoginThrottle, check_password_strength, current_user, get_db, hash_password, require,
                        verify_password)
 
@@ -92,10 +92,24 @@ def referrer_out(r: Referrer) -> dict:
 
 
 def payout_out(p: ReferralPayout) -> dict:
-    return {"id": p.id, "dealId": p.deal_id, "referrerId": p.referrer_id, "policyId": p.policy_id,
+    return {"id": p.id, "dealId": p.deal_id, "unitId": p.unit_id, "unitPeriodId": p.unit_period_id,
+            "referrerId": p.referrer_id, "policyId": p.policy_id,
             "commissionId": p.commission_id, "clientId": p.client_id, "name": p.name, "basis": p.basis, "rate": p.rate,
             "baseAmount": p.base_amount, "amount": p.amount, "currency": p.currency, "status": p.status,
             "paidDate": d(p.paid_date)}
+
+
+def unit_out(u: Unit) -> dict:
+    return {"id": u.id, "name": u.name, "ownerClientId": u.owner_client_id, "address": u.address, "unitType": u.unit_type,
+            "monthlyRent": u.monthly_rent, "currency": u.currency, "managementFeeRate": u.management_fee_rate,
+            "startDate": d(u.start_date), "endDate": d(u.end_date), "status": u.status, "referrerId": u.referrer_id,
+            "referralRate": u.referral_rate, "referralMonths": u.referral_months, "notes": u.notes, "ownerId": u.owner_id}
+
+
+def period_out(p: UnitPeriod) -> dict:
+    return {"id": p.id, "unitId": p.unit_id, "periodStart": d(p.period_start), "periodEnd": d(p.period_end),
+            "rentAmount": p.rent_amount, "feeAmount": p.fee_amount, "currency": p.currency, "status": p.status,
+            "collectedDate": d(p.collected_date)}
 
 
 def renewal_out(r: Renewal) -> dict:
@@ -251,6 +265,8 @@ def all_data(request: Request, user: User = Depends(current_user), db: Session =
         "options": {"lobs": LINES_OF_BUSINESS, "currencies": CURRENCIES, "stages": STAGES},
         "referrers": [referrer_out(r) for r in db.scalars(select(Referrer).order_by(Referrer.name))],
         "payouts": [payout_out(p) for p in db.scalars(select(ReferralPayout).order_by(ReferralPayout.created_at.desc()))],
+        "units": [unit_out(u) for u in db.scalars(select(Unit).order_by(Unit.name))],
+        "unitPeriods": [period_out(p) for p in db.scalars(select(UnitPeriod).order_by(UnitPeriod.unit_id, UnitPeriod.period_start))],
         "users": [user_out(u, full) for u in db.scalars(select(User).order_by(User.name))],
         "clients": [client_out(c) for c in db.scalars(select(Client).order_by(Client.name))],
         "deals": [deal_out(x) for x in db.scalars(select(Deal).order_by(Deal.updated_at.desc()))],
@@ -542,6 +558,123 @@ def update_payout(pid: int, body: PayoutPatch, request: Request, user: User = De
     svc.audit(db, user.id, "payout.updated", "payout", p.id, p.status)
     db.commit()
     return payout_out(p)
+
+
+# ------------------------------------------------------------------- units
+class UnitIn(In):
+    name: str = Field(min_length=1, max_length=200)
+    ownerClientId: int | None = None
+    newOwnerName: str | None = Field(default=None, max_length=200)
+    address: str = Field(default="", max_length=300)
+    unitType: str = Field(default="", max_length=60)
+    monthlyRent: float = Field(gt=0)
+    currency: Annotated[str, choice(CURRENCIES, "currency")] = "EGP"
+    managementFeeRate: Annotated[float, Field(gt=0), AfterValidator(_rate)]
+    startDate: date
+    endDate: date | None = None
+    status: Annotated[str, choice(UNIT_STATUSES, "status")] = "Active"
+    referrerId: int | None = None
+    referralRate: Annotated[float | None, AfterValidator(_rate)] = None
+    referralMonths: int = Field(default=36, ge=0, le=240)
+    notes: str = Field(default="", max_length=20000)
+
+
+def _apply_unit(u: Unit, b: UnitIn, db: Session, user: User) -> None:
+    if b.endDate and b.endDate <= b.startDate:
+        raise HTTPException(422, "End date must be after start date")
+    _check_referrer(db, b.referrerId)
+    if b.ownerClientId is not None:
+        owner = db.get(Client, b.ownerClientId)
+        if not owner:
+            raise HTTPException(422, "Unknown owner")
+    elif (b.newOwnerName or "").strip():
+        owner, _ = svc.find_or_create_client(db, b.newOwnerName, user.id)
+    else:
+        raise HTTPException(422, "Choose the unit owner or type the new owner's name")
+    if b.referrerId and owner.referrer_id is None:
+        owner.referrer_id = b.referrerId  # the owner is remembered as this referrer's client
+    u.name, u.owner_client_id, u.address, u.unit_type = b.name, owner.id, b.address, b.unitType
+    u.monthly_rent, u.currency, u.management_fee_rate = b.monthlyRent, b.currency, b.managementFeeRate
+    u.start_date, u.end_date, u.status, u.notes = b.startDate, b.endDate, b.status, b.notes
+    u.referrer_id, u.referral_rate, u.referral_months = b.referrerId, b.referralRate, b.referralMonths
+
+
+@router.post("/units", status_code=201)
+def create_unit(body: UnitIn, request: Request, user: User = Depends(require("member")), db: Session = Depends(get_db)):
+    u = Unit(owner_id=user.id)
+    _apply_unit(u, body, db, user)
+    db.add(u)
+    db.flush()
+    made = svc.sync_unit(db, u, svc.today(tz(request))) if u.status == "Active" else {"periods": 0, "payouts": 0}
+    svc.audit(db, user.id, "unit.created", "unit", u.id, u.name)
+    db.commit()
+    return {"unit": unit_out(u), "created": made}
+
+
+@router.put("/units/{uid}")
+def update_unit(uid: int, body: UnitIn, request: Request, user: User = Depends(require("member")), db: Session = Depends(get_db)):
+    u = db.get(Unit, uid)
+    if not u:
+        raise HTTPException(404, "Unit not found")
+    _apply_unit(u, body, db, user)  # periods and payouts already created keep their amounts
+    made = svc.sync_unit(db, u, svc.today(tz(request))) if u.status == "Active" else {"periods": 0, "payouts": 0}
+    svc.audit(db, user.id, "unit.updated", "unit", u.id, u.name)
+    db.commit()
+    return {"unit": unit_out(u), "created": made}
+
+
+@router.delete("/units/{uid}")
+def delete_unit(uid: int, user: User = Depends(require("admin")), db: Session = Depends(get_db)):
+    u = db.get(Unit, uid)
+    if not u:
+        raise HTTPException(404, "Unit not found")
+    if db.scalar(select(func.count(UnitPeriod.id)).where(UnitPeriod.unit_id == uid, UnitPeriod.status == "Collected")):
+        raise HTTPException(status.HTTP_409_CONFLICT, "This unit has collected periods; set it to Ended instead")
+    for p in db.scalars(select(ReferralPayout).where(ReferralPayout.unit_id == uid)):
+        db.delete(p)
+    svc.audit(db, user.id, "unit.deleted", "unit", uid, u.name)
+    db.delete(u)
+    db.commit()
+    return {"ok": True}
+
+
+class PeriodPatch(In):
+    rentAmount: float | None = Field(default=None, ge=0)
+    feeAmount: float | None = Field(default=None, ge=0)
+    status: Annotated[str | None, choice(PERIOD_STATUSES, "status")] = None
+    collectedDate: date | None = None
+
+
+@router.patch("/unit-periods/{pid}")
+def update_period(pid: int, body: PeriodPatch, request: Request, user: User = Depends(require("member")),
+                  db: Session = Depends(get_db)):
+    p = db.get(UnitPeriod, pid)
+    if not p:
+        raise HTTPException(404, "Period not found")
+    if body.rentAmount is not None:
+        p.rent_amount = svc.r2(body.rentAmount)
+        if body.feeAmount is None:  # keep the agreed share unless the profit is given explicitly
+            unit = db.get(Unit, p.unit_id)
+            p.fee_amount = svc.r2(p.rent_amount * unit.management_fee_rate)
+    if body.feeAmount is not None:
+        p.fee_amount = svc.r2(body.feeAmount)
+    if body.status is not None:
+        p.status = body.status
+        if body.status != "Collected":
+            p.collected_date = None
+        elif not p.collected_date:
+            p.collected_date = body.collectedDate or svc.today(tz(request))
+    if body.collectedDate is not None and p.status == "Collected":
+        p.collected_date = body.collectedDate
+    svc.sync_payouts_with_period(db, p)
+    svc.audit(db, user.id, "period.updated", "unit", p.unit_id, f"{p.period_start} {p.status}")
+    db.commit()
+    return period_out(p)
+
+
+@router.post("/jobs/units")
+def run_units(request: Request, user: User = Depends(require("member")), db: Session = Depends(get_db)):
+    return svc.run_units(db, tz(request))
 
 
 # ---------------------------------------------------------------- settings

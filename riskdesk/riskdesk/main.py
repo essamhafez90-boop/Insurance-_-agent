@@ -59,7 +59,7 @@ async def renewal_loop(app: FastAPI) -> None:
         try:
             def job():
                 with app.state.sessionmaker() as db:
-                    return svc.run_renewals(db, s.timezone)
+                    return {**svc.run_renewals(db, s.timezone), **{f"unit_{k}": v for k, v in svc.run_units(db, s.timezone).items()}}
             result = await asyncio.to_thread(job)
             log.info("renewal job: %s", result)
         except Exception:  # keep the loop alive; the next run retries

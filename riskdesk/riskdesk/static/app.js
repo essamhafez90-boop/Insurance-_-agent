@@ -9,11 +9,12 @@ const COMM_STATUS = { Expected: "متوقعة", Invoiced: "صدرت فاتورة
 const CLIENT_STATUS = { Prospect: "عميل محتمل", Active: "عميل حالي", Lapsed: "توقف" };
 const ROLE_L = { admin: "مدير", member: "عضو فريق", viewer: "عرض فقط" };
 const PAYOUT_STATUS = { Pending: "بانتظار تحصيل عمولتنا", Due: "مستحق للوسيط", Paid: "تم الدفع", Cancelled: "ملغي" };
-const BASIS_L = { commission: "من عمولتنا", premium: "من القسط" };
+const BASIS_L = { commission: "من عمولتنا", premium: "من القسط", management_fee: "من أرباح إدارة الوحدة" };
 const MEASURE_L = {
   new_policies: "بوالص جديدة تم التعاقد عليها", new_premium: "أقساط جديدة", new_commission: "عمولات جديدة",
   new_net_commission: "صافي العمولات الجديدة بعد نصيب الوسطاء", referral_payouts_due: "مستحقات وسطاء واجبة الدفع",
-  open_pipeline: "صفقات مفتوحة في الـ Pipeline", renewals_due: "تجديدات قادمة", urgent_renewals_not_started: "تجديدات عاجلة لم تبدأ",
+  units_managed: "وحدات تحت الإدارة", management_fees_collected: "أرباح إدارة الوحدات المحصّلة",
+  unit_periods_overdue: "فترات وحدات متأخرة التحصيل", open_pipeline: "صفقات مفتوحة في الـ Pipeline", renewals_due: "تجديدات قادمة", urgent_renewals_not_started: "تجديدات عاجلة لم تبدأ",
   overdue_commissions: "عمولات متأخرة التحصيل", renewal_retention: "نسبة الاحتفاظ بالتجديد (12 شهر)",
 };
 const STATUS_L = { on_track: "في الهدف", off_track: "خارج الهدف", no_data: "لا بيانات", info: "للمتابعة" };
@@ -22,7 +23,8 @@ const ACTION_L = {
   "deal.deleted": "حذف صفقة", "client.created": "أضاف عميلًا", "client.updated": "عدّل عميلًا", "client.deleted": "حذف عميلًا",
   "policy.updated": "عدّل بوليصة", "commission.updated": "عدّل عمولة", "renewal.opened": "فُتح ملف تجديد تلقائيًا",
   "settings.updated": "عدّل الإعدادات", "referrer.created": "أضاف وسيطًا", "referrer.updated": "عدّل وسيطًا",
-  "referrer.deleted": "حذف وسيطًا", "payout.updated": "عدّل مستحق وسيط", "user.created": "أضاف مستخدمًا", "user.updated": "عدّل مستخدمًا",
+  "referrer.deleted": "حذف وسيطًا", "payout.updated": "عدّل مستحق وسيط", "unit.created": "أضاف وحدة", "unit.updated": "عدّل وحدة",
+  "unit.deleted": "حذف وحدة", "period.updated": "عدّل فترة وحدة", "user.created": "أضاف مستخدمًا", "user.updated": "عدّل مستخدمًا",
 };
 const COVERAGE_MAP = ["Property All Risks", "Business Interruption", "Liability", "Cyber", "D&O", "Engineering", "Marine",
   "Political Violence", "Trade Credit", "Product Liability", "Environmental Liability", "Professional Indemnity"];
@@ -61,7 +63,7 @@ let IDX = {};
 function index() {
   const d = S.data;
   IDX = { clients: byId(d.clients), deals: byId(d.deals), policies: byId(d.policies), commissions: byId(d.commissions), users: byId(d.users),
-    referrers: byId(d.referrers), payouts: byId(d.payouts) };
+    referrers: byId(d.referrers), payouts: byId(d.payouts), units: byId(d.units) };
 }
 const referrerName = (id) => (IDX.referrers.get(id) || {}).name || "—";
 const referrerTerms = (r) => `${round2(r.rate * 100)}% ${BASIS_L[r.basis]}`;
@@ -489,7 +491,8 @@ function referrerForm(id) {
       field("الهاتف", h("input", { id: "r_phone", class: "ltr", value: r.phone || "" })),
       field("البريد", h("input", { id: "r_email", type: "email", class: "ltr", value: r.email || "" }))),
     h("div", { class: "f-row" },
-      field("النسبة %", h("input", { id: "r_rate", class: "ltr", inputmode: "decimal", required: true, value: round2(r.rate * 100) })),
+      field("النسبة %", h("input", { id: "r_rate", class: "ltr", inputmode: "decimal", required: true, value: round2(r.rate * 100) }),
+        "في الوحدات: نسبته من أرباح الشركة (وممكن تتغير لكل وحدة)"),
       field("تُحسب", select("r_basis", Object.entries({ commission: "من عمولتنا (الأشهر)", premium: "من القسط" }), r.basis)),
       field("في التجديدات", select("r_ren", [["1", "يستحق نصيب في التجديد"], ["0", "أول سنة فقط"]], r.includeRenewals ? "1" : "0")),
       field("الحالة", select("r_active", [["1", "نشط"], ["0", "موقوف"]], r.active ? "1" : "0"))),
@@ -522,6 +525,7 @@ function showReferrer(id) {
       h("dt", {}, "الاتفاق"), h("dd", { text: `${referrerTerms(r)} · ${r.includeRenewals ? "يشمل التجديدات" : "أول سنة فقط"}` }),
       h("dt", {}, "التواصل"), h("dd", { text: [r.phone, r.email].filter(Boolean).join(" · ") || "—" }),
       h("dt", {}, "عملاء جابهم"), h("dd", { text: String(clients.length) }),
+      h("dt", {}, "وحدات منسوبة له"), h("dd", { text: String(S.data.units.filter((u) => u.referrerId === id).length) }),
       h("dt", {}, "مستحق الآن"), h("dd", { text: moneyMap(sumBy(live.filter((p) => p.status === "Due"), "amount")) }),
       h("dt", {}, "بانتظار تحصيلنا"), h("dd", { text: moneyMap(sumBy(live.filter((p) => p.status === "Pending"), "amount")) }),
       h("dt", {}, "تم دفعه"), h("dd", { text: moneyMap(sumBy(live.filter((p) => p.status === "Paid"), "amount")) })),
@@ -573,6 +577,139 @@ function viewReferrers() {
         h("span", { class: "pill " + (p.status === "Paid" ? "on_track" : p.status === "Due" ? "warn" : "info"), text: PAYOUT_STATUS[p.status] }), p.paidDate || "—"] })), showPayout));
   }
   return out;
+}
+
+// ------------------------------------------------------------------- units
+const UNIT_STATUS = { Active: "تحت الإدارة", Ended: "انتهت الإدارة" };
+const PERIOD_STATUS = { Expected: "لم يُحصَّل", Collected: "تم التحصيل", WrittenOff: "مُعدم" };
+function addMonthsIso(iso, n) {
+  const [y, m, d] = iso.split("-").map(Number);
+  const t = new Date(Date.UTC(y, m - 1 + n, 1));
+  const last = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate();
+  t.setUTCDate(Math.min(d, last));
+  return t.toISOString().slice(0, 10);
+}
+function unitForm(id) {
+  const u = id ? IDX.units.get(id) : { currency: "EGP", status: "Active", referralMonths: 36, startDate: S.data.today };
+  const f = h("form", { class: "f", id: "unitForm" },
+    field("اسم الوحدة", h("input", { id: "u_unit", required: true, value: u.name || "", placeholder: "مثال: شقة 12B – أبراج زايد" })),
+    h("div", { class: "f-row" },
+      field("المالك", select("u_owner", [["", "— مالك جديد —"], ...S.data.clients.map((c) => [c.id, c.name])], u.ownerClientId)),
+      field("اسم المالك الجديد", h("input", { id: "u_newOwner" }), "فقط لو اخترت «مالك جديد»")),
+    h("div", { class: "f-row" },
+      field("العنوان", h("input", { id: "u_address", value: u.address || "" })),
+      field("النوع", h("input", { id: "u_type", value: u.unitType || "", placeholder: "شقة، محل، فيلا…" }))),
+    h("div", { class: "f-row" },
+      field("الإيجار الشهري", h("input", { id: "u_rent", class: "ltr", inputmode: "decimal", required: true, value: u.monthlyRent ?? "" })),
+      field("العملة", select("u_currency", S.data.options.currencies.map((c) => [c, c]), u.currency)),
+      field("نسبة الشركة من المالك %", h("input", { id: "u_fee", class: "ltr", inputmode: "decimal", required: true,
+        value: u.managementFeeRate != null ? round2(u.managementFeeRate * 100) : "" }), "أرباح الشركة من إدارة الوحدة")),
+    h("div", { class: "f-row" },
+      field("بداية الإدارة", h("input", { id: "u_start", type: "date", required: true, value: u.startDate || "" }), "الفترات كل 3 شهور من التاريخ ده"),
+      field("نهاية الإدارة (اختياري)", h("input", { id: "u_end", type: "date", value: u.endDate || "" })),
+      field("الحالة", select("u_status", Object.entries(UNIT_STATUS), u.status))),
+    h("div", { class: "f-row" },
+      field("الوسيط اللي جاب المالك", select("u_ref", referrerOptions(u.referrerId), u.referrerId)),
+      field("نسبة الوسيط من أرباحنا %", h("input", { id: "u_refrate", class: "ltr", inputmode: "decimal",
+        value: u.referralRate != null ? round2(u.referralRate * 100) : "" }), "فاضية = النسبة المتفق عليها مع الوسيط"),
+      field("مدة استحقاق الوسيط (شهر)", h("input", { id: "u_refmonths", class: "ltr", inputmode: "numeric", value: u.referralMonths ?? 36 }))),
+    field("ملاحظات", h("textarea", { id: "u_notes", value: u.notes || "" })),
+    h("p", { class: "err", id: "u_err", hidden: true }),
+    h("div", { class: "f-actions" }, h("button", { class: "btn primary", type: "submit", disabled: ro() }, id ? "حفظ" : "إضافة الوحدة"),
+      id && can("admin") ? h("button", { class: "btn danger", type: "button", onclick: () => deleteUnit(id) }, "حذف") : null));
+  const refSel = f.querySelector("#u_ref");
+  const setPh = () => { const r = IDX.referrers.get(Number(refSel.value)); f.querySelector("#u_refrate").placeholder = r ? String(round2(r.rate * 100)) : ""; };
+  refSel.addEventListener("change", setPh); setPh();
+  f.querySelector("#u_owner").addEventListener("change", (e) => {
+    const c = IDX.clients.get(Number(e.target.value));
+    if (c && c.referrerId && !refSel.value) { refSel.value = String(c.referrerId); setPh(); }
+  });
+  f.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const v = (k) => f.querySelector("#" + k).value.trim();
+    const body = { name: v("u_unit"), ownerClientId: v("u_owner") ? Number(v("u_owner")) : null, newOwnerName: v("u_owner") ? null : (v("u_newOwner") || null),
+      address: v("u_address"), unitType: v("u_type"), monthlyRent: num(v("u_rent")), currency: v("u_currency"), managementFeeRate: num(v("u_fee")),
+      startDate: v("u_start"), endDate: v("u_end") || null, status: v("u_status"), referrerId: v("u_ref") ? Number(v("u_ref")) : null,
+      referralRate: num(v("u_refrate")), referralMonths: Number(v("u_refmonths") || 36), notes: v("u_notes") };
+    const err = f.querySelector("#u_err");
+    if (!body.ownerClientId && !body.newOwnerName) { err.textContent = "اختر المالك أو اكتب اسم المالك الجديد."; err.hidden = false; return; }
+    try {
+      const r = await api(id ? "PUT" : "POST", id ? `/units/${id}` : "/units", body);
+      closeDrawer();
+      toast(r.created.periods ? `تم الحفظ · ${r.created.periods} فترة${r.created.payouts ? ` · ${r.created.payouts} مستحق للوسيط` : ""}` : "تم الحفظ.");
+      await reload();
+    } catch (ex) { err.textContent = ex.message; err.hidden = false; }
+  });
+  return f;
+}
+function deleteUnit(id) {
+  openDrawer("حذف وحدة", confirmBox(`حذف «${IDX.units.get(id).name}» وكل فتراتها؟ لا يمكن حذف وحدة فيها فترات محصّلة؛ غيّر حالتها لـ «انتهت الإدارة».`, "حذف نهائي", async () => {
+    if (await act(() => api("DELETE", `/units/${id}`), "تم الحذف.")) closeDrawer();
+  }));
+}
+function showUnit(id) {
+  const u = IDX.units.get(id);
+  const periods = S.data.unitPeriods.filter((p) => p.unitId === id).slice().reverse();
+  const shareOf = new Map(S.data.payouts.filter((p) => p.unitId === id).map((p) => [p.unitPeriodId, p]));
+  const ref = u.referrerId ? IDX.referrers.get(u.referrerId) : null;
+  const rate = u.referralRate ?? (ref ? ref.rate : null);
+  const until = addMonthsIso(u.startDate, u.referralMonths);
+  const live = S.data.payouts.filter((p) => p.unitId === id && p.status !== "Cancelled");
+  openDrawer(u.name, h("div", { class: "stack" },
+    h("dl", { class: "kv" },
+      h("dt", {}, "المالك"), h("dd", { text: clientName(u.ownerClientId) }),
+      h("dt", {}, "الإيجار الشهري"), h("dd", {}, money(u.monthlyRent, u.currency)),
+      h("dt", {}, "نسبة الشركة"), h("dd", { class: "num", text: pct(u.managementFeeRate) }),
+      h("dt", {}, "أرباحنا كل 3 شهور"), h("dd", {}, money(u.monthlyRent * 3 * u.managementFeeRate, u.currency)),
+      h("dt", {}, "الوسيط"), h("dd", { text: ref ? `${ref.name} · ${pct(rate)} من أرباحنا · لحد ${until}` : "بدون وسيط" }),
+      ref ? [h("dt", {}, "نصيبه كل 3 شهور"), h("dd", {}, money(u.monthlyRent * 3 * u.managementFeeRate * rate, u.currency))] : null,
+      ref ? [h("dt", {}, "مستحق له الآن"), h("dd", { text: moneyMap(sumBy(live.filter((p) => p.status === "Due"), "amount")) }),
+        h("dt", {}, "تم دفعه"), h("dd", { text: moneyMap(sumBy(live.filter((p) => p.status === "Paid"), "amount")) })] : null,
+      h("dt", {}, "الحالة"), h("dd", { text: UNIT_STATUS[u.status] })),
+    h("div", { class: "panel" }, h("h3", { text: "الفترات (كل 3 شهور)" }),
+      periods.length ? h("div", { class: "tbl-wrap" }, h("table", { class: "data" },
+        h("thead", {}, h("tr", {}, ["الفترة", "الإيجار", "أرباحنا", "نصيب الوسيط", "الحالة"].map((x) => h("th", { scope: "col", text: x })))),
+        h("tbody", {}, periods.map((p) => {
+          const sh = shareOf.get(p.id);
+          return h("tr", { tabindex: "0", onclick: () => showPeriod(p.id), onkeydown: (e) => { if (e.key === "Enter") showPeriod(p.id); } },
+            h("td", { class: "num", text: `${p.periodStart} → ${p.periodEnd}` }), h("td", {}, money(p.rentAmount, p.currency)), h("td", {}, money(p.feeAmount, p.currency)),
+            h("td", {}, sh ? h("span", {}, money(sh.amount, sh.currency), ` · ${PAYOUT_STATUS[sh.status]}`) : "—"),
+            h("td", {}, h("span", { class: "pill " + (p.status === "Collected" ? "on_track" : p.status === "Expected" && p.periodEnd < S.data.today ? "off_track" : "info"), text: PERIOD_STATUS[p.status] })));
+        }))))
+        : h("p", { class: "muted m0", text: "الفترات بتتعمل تلقائيًا مع بداية كل 3 شهور." })),
+    h("div", { class: "f-actions" }, h("button", { class: "btn", type: "button", disabled: ro(), onclick: () => openDrawer("تعديل الوحدة", unitForm(id)) }, "تعديل بيانات الوحدة"))));
+}
+function showPeriod(id) {
+  const p = S.data.unitPeriods.find((x) => x.id === id);
+  const u = IDX.units.get(p.unitId);
+  const f = h("form", { class: "f" },
+    h("div", { class: "f-row" },
+      field("الإيجار الفعلي للفترة", h("input", { id: "q_rent", class: "ltr", inputmode: "decimal", value: p.rentAmount }), "أرباحنا بتتعاد حسابها بالنسبة المتفق عليها"),
+      field("أرباحنا من الفترة", h("input", { id: "q_fee", class: "ltr", inputmode: "decimal", value: p.feeAmount }))),
+    h("div", { class: "f-row" },
+      field("الحالة", select("q_status", Object.entries(PERIOD_STATUS), p.status)),
+      field("تاريخ التحصيل", h("input", { id: "q_date", type: "date", value: p.collectedDate || "" }))),
+    h("div", { class: "f-actions" }, h("button", { class: "btn primary", type: "submit", disabled: ro() }, "حفظ")));
+  f.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const body = { status: f.querySelector("#q_status").value };
+    const rent = num(f.querySelector("#q_rent").value), fee = num(f.querySelector("#q_fee").value);
+    if (rent !== p.rentAmount) body.rentAmount = rent;
+    if (fee !== p.feeAmount && rent === p.rentAmount) body.feeAmount = fee;
+    if (f.querySelector("#q_date").value) body.collectedDate = f.querySelector("#q_date").value;
+    if (await act(() => api("PATCH", `/unit-periods/${id}`, body), "تم الحفظ.")) closeDrawer();
+  });
+  openDrawer(`${u.name} · ${p.periodStart}`, h("div", { class: "stack" },
+    h("p", { class: "muted small m0", text: "لما تعلّم الفترة «تم التحصيل»، نصيب الوسيط عنها بيبقى «مستحق للوسيط» تلقائيًا." }), f));
+}
+function viewUnits() {
+  const head = h("div", { class: "section-head" }, h("div", {}, h("h1", { text: "الوحدات تحت الإدارة" }),
+    h("span", { class: "muted", text: `أرباح غير محصّلة: ${moneyMap(sumBy(S.data.unitPeriods.filter((p) => p.status === "Expected"), "feeAmount"))}` })),
+    h("button", { class: "btn", type: "button", disabled: ro(), onclick: () => openDrawer("وحدة جديدة", unitForm(null)) }, "+ وحدة"));
+  if (!S.data.units.length) return [head, emptyState("لا توجد وحدات بعد. أضف الوحدة ومالكها ونسبة الشركة، ولو مالكها جالك عن طريق وسيط اختاره، ونصيبه هيتحسب كل 3 شهور تلقائيًا.", "+ وحدة", () => openDrawer("وحدة جديدة", unitForm(null)))];
+  return [head, table(["الوحدة", "المالك", "الإيجار الشهري", "نسبة الشركة", "الوسيط", "الحالة"], S.data.units.map((u) => ({
+    id: u.id, cells: [u.name, clientName(u.ownerClientId), money(u.monthlyRent, u.currency), h("span", { class: "num", text: pct(u.managementFeeRate) }),
+      u.referrerId ? referrerName(u.referrerId) : "—", UNIT_STATUS[u.status]] })), showUnit)];
 }
 
 function viewTeam() {
@@ -627,7 +764,7 @@ function editUser(id) {
 }
 
 // ------------------------------------------------------------ shell & auth
-const VIEWS = { dashboard: ["لوحة المتابعة", viewDashboard], pipeline: ["الصفقات", viewPipeline], clients: ["العملاء", viewClients],
+const VIEWS = { dashboard: ["لوحة المتابعة", viewDashboard], pipeline: ["الصفقات", viewPipeline], clients: ["العملاء", viewClients], units: ["الوحدات", viewUnits],
   policies: ["البوالص", viewPolicies], renewals: ["التجديدات", viewRenewals], commissions: ["العمولات", viewCommissions], referrers: ["الوسطاء", viewReferrers], team: ["الفريق", viewTeam] };
 const route = () => (VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : "dashboard");
 

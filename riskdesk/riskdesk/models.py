@@ -22,6 +22,8 @@ RENEWAL_STATUSES = ["NotStarted", "InProgress", "Renewed", "Lost"]
 COMMISSION_STATUSES = ["Expected", "Invoiced", "Received", "WrittenOff"]
 CLIENT_STATUSES = ["Prospect", "Active", "Lapsed"]
 REFERRAL_BASES = ["commission", "premium"]  # share of the broker's commission, or a % of the premium
+UNIT_STATUSES = ["Active", "Ended"]
+PERIOD_STATUSES = ["Expected", "Collected", "WrittenOff"]
 PAYOUT_STATUSES = ["Pending", "Due", "Paid", "Cancelled"]
 
 
@@ -143,12 +145,54 @@ class Referrer(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class Unit(Base):
+    """A property unit the company manages for its owner. The company keeps a share of the rent
+    (its management profit); a referrer who brought the owner earns part of that share for a limited time."""
+    __tablename__ = "units"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    owner_client_id: Mapped[int] = mapped_column(ForeignKey("clients.id", ondelete="RESTRICT"), index=True)
+    address: Mapped[str] = mapped_column(String(300), default="")
+    unit_type: Mapped[str] = mapped_column(String(60), default="")
+    monthly_rent: Mapped[float] = mapped_column(Float)
+    currency: Mapped[str] = mapped_column(String(3), default="EGP")
+    management_fee_rate: Mapped[float] = mapped_column(Float)  # company's share of the rent, from the owner
+    start_date: Mapped[date] = mapped_column(Date)  # management agreement start; periods run every 3 months from here
+    end_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="Active")
+    referrer_id: Mapped[int | None] = mapped_column(ForeignKey("referrers.id", ondelete="SET NULL"), nullable=True)
+    referral_rate: Mapped[float | None] = mapped_column(Float, nullable=True)  # referrer's share of the company's profit
+    referral_months: Mapped[int] = mapped_column(Integer, default=36)
+    notes: Mapped[str] = mapped_column(Text, default="")
+    owner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class UnitPeriod(Base):
+    """One 3-month period of a managed unit: rent, the company's profit from it, and whether it was collected."""
+    __tablename__ = "unit_periods"
+    __table_args__ = (UniqueConstraint("unit_id", "period_start", name="uq_unit_period"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    unit_id: Mapped[int] = mapped_column(ForeignKey("units.id", ondelete="CASCADE"), index=True)
+    period_start: Mapped[date] = mapped_column(Date)
+    period_end: Mapped[date] = mapped_column(Date)
+    rent_amount: Mapped[float] = mapped_column(Float)
+    fee_amount: Mapped[float] = mapped_column(Float)  # the company's profit for the period
+    currency: Mapped[str] = mapped_column(String(3))
+    status: Mapped[str] = mapped_column(String(20), default="Expected")
+    collected_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class ReferralPayout(Base):
-    """What the broker owes a referrer for one won deal. Pending until the broker collects its own
-    commission, then Due, then Paid. One per deal (database-enforced)."""
+    """What the company owes a referrer: either for one won insurance deal, or for one 3-month period of a
+    managed unit. Pending until the company collects its own money, then Due, then Paid.
+    One per deal and one per unit period (database-enforced)."""
     __tablename__ = "referral_payouts"
     id: Mapped[int] = mapped_column(primary_key=True)
     deal_id: Mapped[int | None] = mapped_column(ForeignKey("deals.id", ondelete="SET NULL"), unique=True, nullable=True)
+    unit_id: Mapped[int | None] = mapped_column(ForeignKey("units.id", ondelete="SET NULL"), nullable=True, index=True)
+    unit_period_id: Mapped[int | None] = mapped_column(ForeignKey("unit_periods.id", ondelete="SET NULL"), unique=True, nullable=True)
     referrer_id: Mapped[int] = mapped_column(ForeignKey("referrers.id", ondelete="RESTRICT"), index=True)
     policy_id: Mapped[int | None] = mapped_column(ForeignKey("policies.id", ondelete="SET NULL"), nullable=True)
     commission_id: Mapped[int | None] = mapped_column(ForeignKey("commissions.id", ondelete="SET NULL"), nullable=True, index=True)

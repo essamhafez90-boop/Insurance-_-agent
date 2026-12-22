@@ -46,7 +46,7 @@ def main(argv=None) -> int:
             db.commit()
             print(f"admin ready: {args.email.lower()}")
         elif args.cmd == "run-renewals":
-            print(json.dumps(svc.run_renewals(db, s.timezone)))
+            print(json.dumps({**svc.run_renewals(db, s.timezone), "units": svc.run_units(db, s.timezone)}))
     return 0
 
 

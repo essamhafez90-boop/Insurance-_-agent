@@ -10,7 +10,8 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .models import AppSetting, AuditEvent, Client, Commission, Deal, Policy, ReferralPayout, Referrer, Renewal
+from .models import (AppSetting, AuditEvent, Client, Commission, Deal, Policy, ReferralPayout, Referrer, Renewal,
+                     Unit, UnitPeriod)
 
 DEFAULT_SETTINGS = {
     "default_commission_rate": 0.10,
@@ -296,6 +297,11 @@ def compute_eos(db: Session, tz: str, days: int = 7, on: date | None = None) -> 
     for cur, v in sum_by(new_payouts, "amount").items():
         net_new[cur] = r2(net_new.get(cur, 0) - v)
     payouts_due = [p for p in payouts if p.status == "Due"]
+    units_active = db.scalars(select(Unit).where(Unit.status == "Active")).all()
+    collected_periods = db.scalars(select(UnitPeriod).where(UnitPeriod.status == "Collected",
+                                                            UnitPeriod.collected_date >= frm, UnitPeriod.collected_date <= t)).all()
+    fees_collected = sum_by(collected_periods, "fee_amount")
+    overdue_periods = db.scalars(select(UnitPeriod).where(UnitPeriod.status == "Expected", UnitPeriod.period_end < t)).all()
     payouts_pending = [p for p in payouts if p.status == "Pending"]
     window = sorted((p for p in policies if p.status == "Active" and 0 <= (p.end_date - t).days <= st["renewal_window_days"]),
                     key=lambda p: p.end_date)
@@ -328,6 +334,9 @@ def compute_eos(db: Session, tz: str, days: int = 7, on: date | None = None) -> 
         m("new_net_commission", "New commission after referral shares", None, None, net_new, money_map(net_new)),
         m("referral_payouts_due", "Referral payouts due to referrers", None, None, len(payouts_due),
           f"{len(payouts_due)} — {money_map(sum_by(payouts_due, 'amount'))}" if payouts_due else "0"),
+        m("units_managed", "Units under management", None, None, len(units_active)),
+        m("management_fees_collected", "Management profit collected", None, None, fees_collected, money_map(fees_collected)),
+        m("unit_periods_overdue", "Unit periods not collected after period end", "<=", 0, len(overdue_periods)),
         m("open_pipeline", "Open deals in pipeline", None, None, len(open_deals),
           f"{len(open_deals)} — {money_map(sum_by(open_deals, 'premium'))}" if open_deals else "0"),
         m("renewals_due", f"Renewals due ≤ {int(st['renewal_window_days'])} days", None, None, len(window)),
@@ -387,3 +396,90 @@ def eos_markdown(r: dict) -> str:
             "", f"## Issues (IDS) ({len(r['issues'])})", ""]
     out += [f"- {s}" for s in r["issues"]] or ["- No issues"]
     return "\n".join(out) + "\n"
+
+
+# ------------------------------------------------------------ managed units
+PERIOD_MONTHS = 3
+
+
+def add_months(d: date, n: int) -> date:
+    m = d.month - 1 + n
+    y, m = d.year + m // 12, m % 12 + 1
+    return date(y, m, min(d.day, calendar.monthrange(y, m)[1]))
+
+
+def unit_referral_terms(db: Session, unit: Unit) -> tuple[Referrer | None, float | None]:
+    return referral_terms(db, unit.referrer_id, unit.referral_rate)
+
+
+def sync_unit(db: Session, unit: Unit, on: date) -> dict[str, int]:
+    """Create every 3-month period that has started (up to `on`, and before the agreement ends), and the
+    referrer's share for periods inside the referral window. Existing periods are never touched."""
+    made = {"periods": 0, "payouts": 0}
+    owner = db.get(Client, unit.owner_client_id)
+    ref, rate = unit_referral_terms(db, unit)
+    referral_until = add_months(unit.start_date, unit.referral_months or 0)
+    i = 0
+    while True:
+        start = add_months(unit.start_date, i * PERIOD_MONTHS)
+        if start > on or (unit.end_date and start > unit.end_date):
+            break
+        end = add_months(unit.start_date, (i + 1) * PERIOD_MONTHS) - timedelta(days=1)
+        full_end = end
+        if unit.end_date and end > unit.end_date:
+            end = unit.end_date
+        i += 1
+        period = db.scalar(select(UnitPeriod).where(UnitPeriod.unit_id == unit.id, UnitPeriod.period_start == start))
+        if period is None:
+            # a period cut short by the end of the agreement is charged pro rata by day
+            share = 1 if end == full_end else ((end - start).days + 1) / ((full_end - start).days + 1)
+            rent = r2(unit.monthly_rent * PERIOD_MONTHS * share)
+            period = UnitPeriod(unit_id=unit.id, period_start=start, period_end=end, rent_amount=rent,
+                                fee_amount=r2(rent * unit.management_fee_rate), currency=unit.currency, status="Expected")
+            db.add(period)
+            try:
+                with db.begin_nested():
+                    db.flush()
+                made["periods"] += 1
+            except IntegrityError:
+                period = db.scalar(select(UnitPeriod).where(UnitPeriod.unit_id == unit.id, UnitPeriod.period_start == start))
+        if ref is None or not rate or start >= referral_until:
+            continue
+        if db.scalar(select(ReferralPayout.id).where(ReferralPayout.unit_period_id == period.id)):
+            continue
+        payout = ReferralPayout(unit_id=unit.id, unit_period_id=period.id, referrer_id=ref.id, client_id=owner.id if owner else None,
+                                name=f"Referral – {ref.name} – {unit.name} – {start.isoformat()}", basis="management_fee",
+                                rate=rate, base_amount=period.fee_amount, amount=r2(period.fee_amount * rate),
+                                currency=period.currency, status="Due" if period.status == "Collected" else "Pending")
+        db.add(payout)
+        try:
+            with db.begin_nested():
+                db.flush()
+            made["payouts"] += 1
+        except IntegrityError:
+            pass
+    return made
+
+
+def run_units(db: Session, tz: str, on: date | None = None) -> dict[str, int]:
+    t = on or today(tz)
+    total = {"periods": 0, "payouts": 0}
+    for unit in db.scalars(select(Unit).where(Unit.status == "Active")):
+        made = sync_unit(db, unit, t)
+        total["periods"] += made["periods"]
+        total["payouts"] += made["payouts"]
+    db.commit()
+    return total
+
+
+def sync_payouts_with_period(db: Session, period: UnitPeriod) -> None:
+    """Same rule as insurance commissions: the referrer is paid from what the company collected."""
+    for p in db.scalars(select(ReferralPayout).where(ReferralPayout.unit_period_id == period.id)):
+        if p.status in ("Pending", "Due"):
+            p.base_amount, p.amount = r2(period.fee_amount), r2(period.fee_amount * p.rate)
+        if period.status == "Collected" and p.status == "Pending":
+            p.status = "Due"
+        elif period.status == "WrittenOff" and p.status in ("Pending", "Due"):
+            p.status = "Cancelled"
+        elif period.status == "Expected" and p.status == "Due":
+            p.status = "Pending"

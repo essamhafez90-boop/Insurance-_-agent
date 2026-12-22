@@ -117,6 +117,27 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await page.waitForSelector('span.pill:has-text("مستحق للوسيط")');
     console.log('ok  referrer: EGP 12,500 share (25% of commission), becomes due when we collect');
 
+    // managed unit brought by the referrer: 25% of our profit every 3 months
+    await page.goto(BASE + '/#units');
+    await page.click('#view .section-head button:has-text("+ وحدة")');
+    await page.fill('#u_unit', 'Unit 12B – Zayed Towers');
+    await page.fill('#u_newOwner', 'Karim Unit Owner');
+    await page.fill('#u_rent', '10000');
+    await page.fill('#u_fee', '10');
+    await page.selectOption('#u_ref', { index: 1 });
+    await page.click('#unitForm button[type=submit]');
+    await page.waitForSelector('#overlay[hidden]', { state: 'attached' });
+    await page.click('tr:has-text("Unit 12B")');
+    await page.waitForSelector('#overlay td >> text=EGP 3,000');
+    await page.waitForSelector('#overlay td >> text=EGP 750');
+    await page.click('#overlay tbody tr');
+    await page.selectOption('#q_status', 'Collected');
+    await page.click('#overlay button[type=submit]');
+    await page.waitForSelector('#overlay[hidden]', { state: 'attached' });
+    await page.goto(BASE + '/#referrers');
+    await page.waitForSelector('tr:has-text("Unit 12B") >> text=مستحق للوسيط');
+    console.log('ok  unit: quarterly profit EGP 3,000, referrer share EGP 750, due after collection');
+
     // renewals button (none due) and layout
     await page.goto(BASE + '/#renewals');
     await page.click('text=تشغيل فحص التجديدات الآن');
@@ -124,7 +145,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     for (const [w, scheme] of [[1280, 'light'], [400, 'light'], [400, 'dark']]) {
       await page.setViewportSize({ width: w, height: 900 });
       await page.emulateMedia({ colorScheme: scheme });
-      for (const v of ['dashboard', 'pipeline', 'policies', 'referrers', 'team']) {
+      for (const v of ['dashboard', 'pipeline', 'units', 'referrers', 'team']) {
         await page.goto(`${BASE}/#${v}`);
         await page.waitForSelector('#view > *');
         const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
