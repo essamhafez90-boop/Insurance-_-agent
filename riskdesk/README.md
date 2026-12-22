@@ -118,7 +118,7 @@ python -m riskdesk.cli run-renewals                                            #
 
 ```bash
 pip install -r requirements-dev.txt
-python -m pytest -q tests                                   # 51 اختبار (SQLite)
+python -m pytest -q tests                                   # 47 اختبار (SQLite)
 TEST_DATABASE_URL=postgresql://... python -m pytest -q tests # نفس الاختبارات على PostgreSQL
 node ui_test/ui_test.cjs python                             # اختبار الواجهة في متصفح حقيقي (Playwright)
 ```
